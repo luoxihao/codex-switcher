@@ -153,14 +153,14 @@ mkdir -p "$sync_bin"
   printf '%s\n' '    *) shift ;;'
   printf '%s\n' '  esac'
   printf '%s\n' 'done'
-  printf '%s\n' 'printf '\''%s\n'\'' '\''{"data":[{"id":"gpt-test"},{"id":"gpt-bundled"},{"id":"unknown-model"}]}'\'' > "$output_file"'
+  printf '%s\n' 'printf '\''%s\n'\'' '\''{"data":[{"id":"gpt-test"},{"id":"gpt-bundled"},{"id":"unknown-model"},{"id":"codex-auto-review"}]}'\'' > "$output_file"'
   printf '%s\n' 'printf '\''200'\'''
 } > "$sync_bin/curl"
 chmod +x "$sync_bin/curl"
 {
   printf '%s\n' '#!/bin/sh' 'set -eu'
   printf '%s\n' 'test "$1 $2 $3" = "debug models --bundled"'
-  printf '%s\n' 'printf '\''%s\n'\'' '\''{"models":[{"slug":"gpt-bundled","display_name":"GPT Bundled","base_instructions":"test","priority":2}]}'\'''
+  printf '%s\n' 'printf '\''%s\n'\'' '\''{"models":[{"slug":"gpt-bundled","display_name":"GPT Bundled","description":"test","base_instructions":"test","visibility":"list","priority":2},{"slug":"codex-auto-review","display_name":"Codex Auto Review","description":"internal","visibility":"hide","priority":43}]}'\'''
 } > "$sync_bin/codex"
 chmod +x "$sync_bin/codex"
 printf '%s\n' \
@@ -173,13 +173,27 @@ printf '%s\n' '{"models":[{"slug":"removed-model","display_name":"Removed"}]}' >
 PATH="$sync_bin:$PATH" CODEX_SWITCHER_CODEX_HOME="$codex_home" \
   CODEX_SWITCHER_CODEX_BIN="$sync_bin/codex" \
   "$bin_dir/codex-switcher" sync-models demo > "$test_root/sync-output.txt"
-grep -Fq '新增 2 个模型：gpt-test、gpt-bundled' "$test_root/sync-output.txt"
+grep -Fq '新增 3 个模型：gpt-test、gpt-bundled、unknown-model' "$test_root/sync-output.txt"
+grep -Fq '自动生成 1 个模型条目：unknown-model' "$test_root/sync-output.txt"
 grep -Fq '删除 1 个远端已下架模型：removed-model' "$test_root/sync-output.txt"
-grep -Fq '跳过：unknown-model' "$test_root/sync-output.txt"
+grep -Fq '忽略 1 个非用户可选模型：codex-auto-review' "$test_root/sync-output.txt"
+! grep -Fq '跳过：' "$test_root/sync-output.txt"
 grep -Fq '"slug": "gpt-test"' "$codex_home/demo-models.json"
 grep -Fq '"slug": "gpt-bundled"' "$codex_home/demo-models.json"
+grep -Fq '"slug": "unknown-model"' "$codex_home/demo-models.json"
+grep -Fq 'Auto-discovered provider model; metadata template:' "$codex_home/demo-models.json"
+! grep -Fq '"slug": "codex-auto-review"' "$codex_home/demo-models.json"
 ! grep -Fq 'removed-model' "$codex_home/demo-models.json"
 grep -Fq 'removed-model' "$codex_home/demo-models.json.bak"
+
+# 官方/缓存元数据到达后，替换先前自动生成的条目
+printf '%s\n' '{"models":[{"slug":"gpt-test","display_name":"GPT Test","description":"test","priority":1},{"slug":"unknown-model","display_name":"Unknown Official","description":"official metadata","priority":6}]}' > "$codex_home/models_cache.json"
+PATH="$sync_bin:$PATH" CODEX_SWITCHER_CODEX_HOME="$codex_home" \
+  CODEX_SWITCHER_CODEX_BIN="$sync_bin/codex" \
+  "$bin_dir/codex-switcher" sync-models demo > "$test_root/sync-refresh-output.txt"
+grep -Fq '更新 1 个自动生成条目：unknown-model' "$test_root/sync-refresh-output.txt"
+grep -Fq 'official metadata' "$codex_home/demo-models.json"
+! grep -Fq 'Auto-discovered provider model; metadata template:' "$codex_home/demo-models.json"
 
 # doctor：完整配置通过、缺配置报问题
 printf '%s\n' 'model = "gpt-5.5"' 'base_url = "https://api.example.com/v1"' 'experimental_bearer_token = "sk-0123456789abcdef"' 'model_catalog_json = "demo-models.json"' > "$codex_home/demo.config.toml"

@@ -207,13 +207,57 @@ print("\n".join(str(x.get("id","")) for x in d.get("data",[]) if x.get("id")))
 
   CODEX_SWITCHER_PROFILE="$name" CODEX_SWITCHER_HOME="$codex_home" \
     CODEX_SWITCHER_IDS="$ids" CODEX_SWITCHER_BUNDLED_CATALOG="$bundled_catalog" python3 <<'PY'
-import json, os, shutil
+import copy, json, os, shutil
 
 name = os.environ["CODEX_SWITCHER_PROFILE"]
 codex_home = os.environ["CODEX_SWITCHER_HOME"]
 catalog_path = os.path.join(codex_home, name + "-models.json")
 ids = [line for line in os.environ.get("CODEX_SWITCHER_IDS", "").split() if line]
 EXCLUDE = {"codex-auto-review"}
+GENERATED_DESCRIPTION_PREFIX = "Auto-discovered provider model; metadata template: "
+
+def is_hidden(model):
+    return str(model.get("visibility", "")).lower() == "hide"
+
+def is_generated(model):
+    return str(model.get("description", "")).startswith(GENERATED_DESCRIPTION_PREFIX)
+
+def common_prefix_length(left, right):
+    count = 0
+    for a, b in zip(left.lower(), right.lower()):
+        if a != b:
+            break
+        count += 1
+    return count
+
+def display_name(slug):
+    acronyms = {"api", "gpt", "oss"}
+    return "-".join(
+        part.upper() if part.lower() in acronyms else part[:1].upper() + part[1:]
+        for part in slug.split("-")
+    )
+
+def generated_entry(slug, candidates):
+    visible = [m for m in candidates if not is_hidden(m) and not is_generated(m)]
+    if not visible:
+        raise SystemExit("错误：没有可用于生成模型元数据的 Codex 模板条目。")
+    template = max(
+        visible,
+        key=lambda m: (
+            common_prefix_length(slug, str(m.get("slug", ""))),
+            int(m.get("priority", 0) or 0),
+        ),
+    )
+    entry = copy.deepcopy(template)
+    entry["slug"] = slug
+    entry["display_name"] = display_name(slug)
+    entry["description"] = GENERATED_DESCRIPTION_PREFIX + str(template.get("slug", "unknown"))
+    entry["visibility"] = "list"
+    entry["supported_in_api"] = True
+    entry["priority"] = 0
+    if "upgrade" in entry:
+        entry["upgrade"] = None
+    return entry
 
 source_files = [
     os.environ.get("CODEX_SWITCHER_BUNDLED_CATALOG", ""),
@@ -222,6 +266,7 @@ source_files = [
     catalog_path,
 ]
 by_slug = {}
+templates = []
 seen_paths = set()
 for p in source_files:
     if not os.path.exists(p):
@@ -236,6 +281,8 @@ for p in source_files:
     except Exception:
         continue
     for m in models:
+        if isinstance(m, dict):
+            templates.append(m)
         slug = m.get("slug")
         if slug:
             by_slug.setdefault(slug, m)
@@ -252,25 +299,31 @@ if os.path.exists(catalog_path):
         pass
 
 desired = {}
-added, skipped = [], []
+added, generated, refreshed, ignored = [], [], [], []
 for mid in ids:
-    if mid in EXCLUDE:
-        skipped.append((mid, "非用户可选模型"))
+    source_entry = by_slug.get(mid)
+    if mid in EXCLUDE or (source_entry is not None and is_hidden(source_entry)):
+        ignored.append(mid)
         continue
     if mid in existing:
-        desired[mid] = existing[mid]
+        current = existing[mid]
+        if is_generated(current) and source_entry is not None and not is_generated(source_entry):
+            desired[mid] = source_entry
+            refreshed.append(mid)
+        else:
+            desired[mid] = current
         continue
-    entry = by_slug.get(mid)
+    entry = source_entry
     if entry is None:
-        skipped.append((mid, "无完整条目（Codex 内置目录 / models_cache.json / deepseek-models.json 均无）"))
-        continue
+        entry = generated_entry(mid, templates)
+        generated.append(mid)
     desired[mid] = entry
     added.append(mid)
 
 removed = sorted(set(existing) - set(desired))
 models = sorted(desired.values(), key=lambda m: m.get("priority", 0), reverse=True)
 
-if added or removed or not os.path.exists(catalog_path):
+if added or refreshed or removed or not os.path.exists(catalog_path):
     if os.path.exists(catalog_path):
         shutil.copy(catalog_path, catalog_path + ".bak")
     with open(catalog_path, "w") as f:
@@ -281,12 +334,16 @@ if added:
     print("新增 %d 个模型：%s" % (len(added), "、".join(added)))
 else:
     print("没有需要新增的模型。")
+if generated:
+    print("自动生成 %d 个模型条目：%s" % (len(generated), "、".join(generated)))
+if refreshed:
+    print("更新 %d 个自动生成条目：%s" % (len(refreshed), "、".join(refreshed)))
 if removed:
     print("删除 %d 个远端已下架模型：%s" % (len(removed), "、".join(removed)))
 else:
     print("没有需要删除的模型。")
-for mid, reason in skipped:
-    print("跳过：%s（%s）" % (mid, reason))
+if ignored:
+    print("忽略 %d 个非用户可选模型：%s" % (len(ignored), "、".join(ignored)))
 print("模型目录：%s（共 %d 个）" % (catalog_path, len(models)))
 print("/model 可用模型：" + "、".join(m.get("slug", "?") for m in models))
 PY
@@ -885,7 +942,7 @@ case "${1:-}" in
     exit 0
     ;;
   -V|--version|version)
-    echo "codex-switcher 3.3.0"
+    echo "codex-switcher 3.4.0"
     exit 0
     ;;
   list)

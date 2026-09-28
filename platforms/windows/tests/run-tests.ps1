@@ -322,7 +322,7 @@ function Write-ModelsCache {
 
 function Start-SyncModelsTestServer {
     $root = New-TempDir
-    Write-MockModels -Root $root -Json '{"data":[{"id":"gpt-test"},{"id":"gpt-bundled"},{"id":"unknown-model"}]}'
+    Write-MockModels -Root $root -Json '{"data":[{"id":"gpt-test"},{"id":"gpt-bundled"},{"id":"unknown-model"},{"id":"codex-auto-review"}]}'
     $port = Get-FreePort
     $process = Start-MockHttpServer -Root $root -Port $port
     return [pscustomobject]@{
@@ -350,7 +350,7 @@ Test-Case -Name 'version prints windows version' {
             FAKE_CODEX_LOG = $ctx.Log
         }
         Assert-Equal 0 $r.ExitCode 'version should exit 0'
-        Assert-Contains $r.Output 'codex-switcher 3.3.0-windows' 'version output should include windows marker'
+        Assert-Contains $r.Output 'codex-switcher 3.4.0-windows' 'version output should include windows marker'
     } finally {
         Remove-TempDir -Path $ctx.Home
     }
@@ -635,17 +635,34 @@ Test-Case -Name 'sync-models reconciles catalog with /models' {
         $r = Invoke-Switcher -CommandArgs @('sync-models', 'relay') -TestEnv @{
             CODEX_SWITCHER_CODEX_HOME = $ctx.Home
             CODEX_SWITCHER_CODEX_BIN = $script:FakeCodex
-            FAKE_CODEX_BUNDLED_JSON = '{"models":[{"slug":"gpt-bundled","display_name":"GPT Bundled","base_instructions":"test","priority":2}]}'
+            FAKE_CODEX_BUNDLED_JSON = '{"models":[{"slug":"gpt-bundled","display_name":"GPT Bundled","description":"test","base_instructions":"test","visibility":"list","priority":2},{"slug":"codex-auto-review","display_name":"Codex Auto Review","description":"internal","visibility":"hide","priority":43}]}'
         }
         Assert-Equal 0 $r.ExitCode "sync-models should exit 0. Output: $($r.Output)"
-        Assert-Contains $r.Output '新增 2 个模型' 'sync should report two added models'
+        Assert-Contains $r.Output '新增 3 个模型' 'sync should report three added models'
+        Assert-Contains $r.Output '自动生成 1 个模型条目：unknown-model' 'sync should generate metadata for unknown model'
         Assert-Contains $r.Output '删除 1 个远端已下架模型：removed-model' 'sync should report one removed model'
-        Assert-Contains $r.Output '跳过：unknown-model' 'sync should report skipped unknown model'
+        Assert-Contains $r.Output '忽略 1 个非用户可选模型：codex-auto-review' 'sync should ignore hidden internal model'
         Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json') -Needle 'gpt-test' -Message 'synced catalog should include gpt-test'
         Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json') -Needle 'gpt-bundled' -Message 'synced catalog should include Codex bundled models'
+        Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json') -Needle 'unknown-model' -Message 'synced catalog should include generated unknown model'
+        Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json') -Needle 'Auto-discovered provider model; metadata template:' -Message 'unknown model should record generated metadata marker'
         $catalog = Get-Content -LiteralPath (Join-Path $ctx.Home 'relay-models.json') -Raw -Encoding UTF8
         Assert-True ($catalog.IndexOf('removed-model', [System.StringComparison]::Ordinal) -lt 0) 'sync should remove models absent from /models'
+        Assert-True ($catalog.IndexOf('codex-auto-review', [System.StringComparison]::Ordinal) -lt 0) 'sync should exclude hidden internal models'
         Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json.bak') -Needle 'removed-model' -Message 'sync should back up the catalog before pruning'
+
+        $refreshedCache = '{"models":[{"slug":"gpt-test","display_name":"GPT Test","description":"test","priority":1},{"slug":"unknown-model","display_name":"Unknown Official","description":"official metadata","priority":6}]}'
+        Set-Content -LiteralPath (Join-Path $ctx.Home 'models_cache.json') -Value $refreshedCache -Encoding UTF8
+        $r2 = Invoke-Switcher -CommandArgs @('sync-models', 'relay') -TestEnv @{
+            CODEX_SWITCHER_CODEX_HOME = $ctx.Home
+            CODEX_SWITCHER_CODEX_BIN = $script:FakeCodex
+            FAKE_CODEX_BUNDLED_JSON = '{"models":[{"slug":"gpt-bundled","display_name":"GPT Bundled","description":"test","base_instructions":"test","visibility":"list","priority":2},{"slug":"codex-auto-review","display_name":"Codex Auto Review","description":"internal","visibility":"hide","priority":43}]}'
+        }
+        Assert-Equal 0 $r2.ExitCode "second sync-models should exit 0. Output: $($r2.Output)"
+        Assert-Contains $r2.Output '更新 1 个自动生成条目：unknown-model' 'sync should replace generated metadata when official metadata arrives'
+        Assert-FileContains -Path (Join-Path $ctx.Home 'relay-models.json') -Needle 'official metadata' -Message 'refreshed catalog should contain official metadata'
+        $refreshedCatalog = Get-Content -LiteralPath (Join-Path $ctx.Home 'relay-models.json') -Raw -Encoding UTF8
+        Assert-True ($refreshedCatalog.IndexOf('Auto-discovered provider model; metadata template:', [System.StringComparison]::Ordinal) -lt 0) 'refreshed catalog should remove generated metadata marker'
     } finally {
         Stop-SyncModelsTestServer -Server $server
         Remove-TempDir -Path $ctx.Home
@@ -723,7 +740,7 @@ Test-Case -Name 'install copies files and preserves existing deepseek models' {
             CODEX_SWITCHER_CODEX_HOME = $codexHome
         }
         Assert-Equal 0 $r2.ExitCode 'installed cmd should run'
-        Assert-Contains $r2.Output 'codex-switcher 3.3.0-windows' 'installed cmd should invoke ps1'
+        Assert-Contains $r2.Output 'codex-switcher 3.4.0-windows' 'installed cmd should invoke ps1'
     } finally {
         Remove-TempDir -Path $codexHome
         Remove-TempDir -Path $bin

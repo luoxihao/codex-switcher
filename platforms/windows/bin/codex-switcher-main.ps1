@@ -312,25 +312,91 @@ function Sync-ModelCatalog {
         }
     }
 
+    $generatedDescriptionPrefix = 'Auto-discovered provider model; metadata template: '
     $excluded = @('codex-auto-review')
     $desired = @{}
     $added = @()
-    $skipped = @()
+    $generated = @()
+    $refreshed = @()
+    $ignored = @()
     foreach ($id in $Ids) {
-        if ($excluded -contains $id) {
-            $skipped += [pscustomobject]@{ Id = $id; Reason = '非用户可选模型' }
+        $sourceEntry = if ($bySlug.ContainsKey($id)) { $bySlug[$id] } else { $null }
+        $sourceVisibility = if ($null -ne $sourceEntry -and $null -ne $sourceEntry.PSObject.Properties['visibility']) {
+            [string]$sourceEntry.visibility
+        } else {
+            ''
+        }
+        if ($excluded -contains $id -or $sourceVisibility -eq 'hide') {
+            $ignored += $id
             continue
         }
         if ($existing.ContainsKey($id)) {
-            $desired[$id] = $existing[$id]
+            $current = $existing[$id]
+            $currentDescription = if ($null -ne $current.PSObject.Properties['description']) {
+                [string]$current.description
+            } else {
+                ''
+            }
+            $sourceDescription = if ($null -ne $sourceEntry -and $null -ne $sourceEntry.PSObject.Properties['description']) {
+                [string]$sourceEntry.description
+            } else {
+                ''
+            }
+            if ($currentDescription.StartsWith($generatedDescriptionPrefix, [System.StringComparison]::Ordinal) -and
+                $null -ne $sourceEntry -and
+                -not $sourceDescription.StartsWith($generatedDescriptionPrefix, [System.StringComparison]::Ordinal)) {
+                $desired[$id] = $sourceEntry
+                $refreshed += $id
+            } else {
+                $desired[$id] = $current
+            }
             continue
         }
-        if ($bySlug.ContainsKey($id)) {
-            $desired[$id] = $bySlug[$id]
-            $added += $id
-        } else {
-            $skipped += [pscustomobject]@{ Id = $id; Reason = '无完整条目（Codex 内置目录 / models_cache.json / deepseek-models.json 均无）' }
+        if ($null -eq $sourceEntry) {
+            $candidates = @($bySlug.Values | Where-Object {
+                $visibility = if ($null -ne $_.PSObject.Properties['visibility']) { [string]$_.visibility } else { '' }
+                $description = if ($null -ne $_.PSObject.Properties['description']) { [string]$_.description } else { '' }
+                $visibility -ne 'hide' -and -not $description.StartsWith($generatedDescriptionPrefix, [System.StringComparison]::Ordinal)
+            })
+            if ($candidates.Count -eq 0) {
+                throw '没有可用于生成模型元数据的 Codex 模板条目。'
+            }
+            $sourceEntry = $candidates | Sort-Object @{
+                Expression = {
+                    $candidateSlug = [string]$_.slug
+                    $limit = [Math]::Min($id.Length, $candidateSlug.Length)
+                    $prefixLength = 0
+                    while ($prefixLength -lt $limit -and
+                           [char]::ToLowerInvariant($id[$prefixLength]) -eq [char]::ToLowerInvariant($candidateSlug[$prefixLength])) {
+                        $prefixLength += 1
+                    }
+                    $prefixLength
+                }
+                Descending = $true
+            }, @{
+                Expression = {
+                    if ($null -ne $_.PSObject.Properties['priority'] -and $null -ne $_.priority) { [int]$_.priority } else { 0 }
+                }
+                Descending = $true
+            } | Select-Object -First 1
+            $templateSlug = [string]$sourceEntry.slug
+            $sourceEntry = $sourceEntry | ConvertTo-Json -Depth 100 | ConvertFrom-Json
+            $displayParts = foreach ($part in ($id -split '-')) {
+                if ($part.ToLowerInvariant() -in @('api', 'gpt', 'oss')) { $part.ToUpperInvariant() } else { $part.Substring(0, 1).ToUpperInvariant() + $part.Substring(1) }
+            }
+            $sourceEntry.slug = $id
+            $sourceEntry.display_name = $displayParts -join '-'
+            $sourceEntry.description = "$generatedDescriptionPrefix$templateSlug"
+            $sourceEntry.visibility = 'list'
+            $sourceEntry.supported_in_api = $true
+            $sourceEntry.priority = 0
+            if ($null -ne $sourceEntry.PSObject.Properties['upgrade']) {
+                $sourceEntry.upgrade = $null
+            }
+            $generated += $id
         }
+        $desired[$id] = $sourceEntry
+        $added += $id
     }
 
     $removed = @($existing.Keys | Where-Object { -not $desired.ContainsKey([string]$_) } | Sort-Object)
@@ -346,7 +412,7 @@ function Sync-ModelCatalog {
         Descending = $true
     }, @{ Expression = { [string]$_.slug } })
 
-    if ($added.Count -gt 0 -or $removed.Count -gt 0 -or -not (Test-Path -LiteralPath $catalogPath -PathType Leaf)) {
+    if ($added.Count -gt 0 -or $refreshed.Count -gt 0 -or $removed.Count -gt 0 -or -not (Test-Path -LiteralPath $catalogPath -PathType Leaf)) {
         if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
             Copy-Item -LiteralPath $catalogPath -Destination "$catalogPath.bak" -Force
         }
@@ -360,13 +426,19 @@ function Sync-ModelCatalog {
     } else {
         Write-Output '没有需要新增的模型。'
     }
+    if ($generated.Count -gt 0) {
+        Write-Output "自动生成 $($generated.Count) 个模型条目：$($generated -join '、')"
+    }
+    if ($refreshed.Count -gt 0) {
+        Write-Output "更新 $($refreshed.Count) 个自动生成条目：$($refreshed -join '、')"
+    }
     if ($removed.Count -gt 0) {
         Write-Output "删除 $($removed.Count) 个远端已下架模型：$($removed -join '、')"
     } else {
         Write-Output '没有需要删除的模型。'
     }
-    foreach ($item in $skipped) {
-        Write-Output "跳过：$($item.Id)（$($item.Reason)）"
+    if ($ignored.Count -gt 0) {
+        Write-Output "忽略 $($ignored.Count) 个非用户可选模型：$($ignored -join '、')"
     }
     Write-Output "模型目录：$catalogPath（共 $($models.Count) 个）"
     Write-Output "/model 可用模型：$(($models | ForEach-Object { [string]$_.slug }) -join '、')"
@@ -1269,9 +1341,9 @@ function Invoke-CodexSwitcher {
             '-h' { Show-Usage; return }
             '--help' { Show-Usage; return }
             'help' { Show-Usage; return }
-            '-v' { Write-Output 'codex-switcher 3.3.0-windows'; return }
-            '--version' { Write-Output 'codex-switcher 3.3.0-windows'; return }
-            'version' { Write-Output 'codex-switcher 3.3.0-windows'; return }
+            '-v' { Write-Output 'codex-switcher 3.4.0-windows'; return }
+            '--version' { Write-Output 'codex-switcher 3.4.0-windows'; return }
+            'version' { Write-Output 'codex-switcher 3.4.0-windows'; return }
             'list' {
                 if ($CommandArgs.Count -gt 1 -and $CommandArgs[1] -eq '--json') {
                     Get-ProfileListJson
