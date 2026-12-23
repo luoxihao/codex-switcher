@@ -24,22 +24,23 @@ test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
 HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '4.0.0'
 
-# Verify completions installed
-test -f "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"
-test -f "$test_home/.local/share/codex-switcher/completions/_codex-switcher.zsh"
-test -f "$test_home/.local/share/codex-switcher/completions/codex-switcher.fish"
-if [ "${SHELL##*/}" = "bash" ]; then
-  grep -Fq '# codex-switcher completions' "$test_home/.bashrc"
-fi
-! grep -Fq '# codex-switcher menu-complete' "$test_home/.bashrc" 2>/dev/null
-! grep -Fq '# codex-switcher menu-complete' "$test_home/.zshrc" 2>/dev/null
-
-# Optional menu-complete (bash)
 if [ "$(uname -s)" = "Darwin" ]; then
   bash_rc="$test_home/.bash_profile"
 else
   bash_rc="$test_home/.bashrc"
 fi
+
+# Verify completions installed
+test -f "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"
+test -f "$test_home/.local/share/codex-switcher/completions/_codex-switcher.zsh"
+test -f "$test_home/.local/share/codex-switcher/completions/codex-switcher.fish"
+if [ "${SHELL##*/}" = "bash" ]; then
+  grep -Fq '# codex-switcher completions' "$bash_rc"
+fi
+! grep -Fq '# codex-switcher menu-complete' "$bash_rc" 2>/dev/null
+! grep -Fq '# codex-switcher menu-complete' "$test_home/.zshrc" 2>/dev/null
+
+# Optional menu-complete (bash)
 CODEX_SWITCHER_BIN_DIR="$bin_dir" \
 CODEX_SWITCHER_CODEX_HOME="$codex_home" \
 HOME="$test_home" \
@@ -89,8 +90,8 @@ test ! -e "$codex_home/deepseek-models.json"
 test ! -e "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"
 test -f "$codex_home/keepme.config.toml"
 if [ "${SHELL##*/}" = "bash" ]; then
-  ! grep -Fq '# codex-switcher completions' "$test_home/.bashrc"
+  ! grep -Fq '# codex-switcher completions' "$bash_rc"
 fi
-! grep -Fq '# codex-switcher menu-complete' "$test_home/.bashrc" 2>/dev/null
+! grep -Fq '# codex-switcher menu-complete' "$bash_rc" 2>/dev/null
 ! grep -Fq '# codex-switcher menu-complete' "$test_home/.zshrc" 2>/dev/null
 printf '%s\n' 'PASS Unix install, unit/contract tests, completions and uninstall'

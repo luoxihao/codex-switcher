@@ -29,7 +29,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\platforms\windows\tests\ru
 
 ## CI
 
-`.github/workflows/test.yml` 在 `ubuntu-latest` / `macos-latest` / `windows-latest` × Python `3.9` / `3.12` 矩阵上自动执行以上测试。
+`.github/workflows/test.yml` 在 `ubuntu-latest` / `macos-latest` / `windows-latest` × Python `3.10` / `3.12` 矩阵上自动执行以上测试。
 
 ## 全量检查
 
