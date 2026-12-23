@@ -13,3 +13,7 @@ Thumbs.db
 
 # 本地执行日志
 .superpowers/
+
+# Python 字节码缓存
+__pycache__/
+*.py[cod]

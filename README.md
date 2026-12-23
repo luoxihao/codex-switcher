@@ -11,11 +11,13 @@
 
 ## 支持平台
 
-| 平台 | 安装入口 | 状态 |
-| --- | --- | --- |
-| Linux | `sh install.sh` | 可用 |
-| macOS | `sh install.sh` | POSIX 实现可用，待 Intel / Apple Silicon 真机验证 |
-| Windows | `powershell -ExecutionPolicy Bypass -File .\install.ps1` | PowerShell 5.1+ 可用 |
+| 平台 | 运行要求 | 安装入口 | 状态 |
+| --- | --- | --- | --- |
+| Linux | Python 3.8+ | `sh install.sh` | 可用 |
+| macOS | Python 3.8+ | `sh install.sh` | POSIX 实现可用 |
+| Windows | Python 3.8+ | `powershell -ExecutionPolicy Bypass -File .\install.ps1` | 可用 |
+
+> 从 **4.0.0** 起，核心逻辑统一重构为零外部依赖的 Python 3.8+ 标准库实现（`src/codex_switcher/`），Linux / macOS / Windows 共用同一份代码，各平台只保留薄启动壳；原有 Profile、模型目录与会话布局完全兼容。
 
 ## 安装
 
@@ -109,4 +111,4 @@ codex-switcher official
 
 ## 开发
 
-根目录的安装脚本是兼容入口，实际实现位于 `platforms/unix/` 与 `platforms/windows/`，公共数据位于 `assets/`。测试命令见 [docs/development/testing.md](docs/development/testing.md)。
+根目录的安装脚本是兼容入口；核心实现位于 `src/codex_switcher/`，平台薄启动壳与安装器位于 `platforms/unix/` 与 `platforms/windows/`，公共数据位于 `assets/`。测试命令见 [docs/development/testing.md](docs/development/testing.md)。
