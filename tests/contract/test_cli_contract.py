@@ -1,0 +1,497 @@
+"""Implementation-agnostic contract tests for codex-switcher CLI.
+
+Runs the configured executable (default: platforms/unix/bin/codex-switcher on
+POSIX, platforms/windows/bin/codex-switcher.cmd on Windows) against a temporary
+CODEX_HOME, fake codex binary, and local mock HTTP server.
+"""
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def default_cli_command():
+    env_cmd = os.environ.get("CODEX_SWITCHER_TEST_CMD")
+    if env_cmd:
+        return [env_cmd]
+    if os.name == "nt":
+        return [str(REPO_ROOT / "platforms" / "windows" / "bin" / "codex-switcher.cmd")]
+    return [str(REPO_ROOT / "platforms" / "unix" / "bin" / "codex-switcher")]
+
+
+class MockRelayHandler(BaseHTTPRequestHandler):
+    models_payload = {
+        "data": [
+            {"id": "gpt-test"},
+            {"id": "gpt-bundled"},
+            {"id": "unknown-model"},
+            {"id": "codex-auto-review"},
+        ]
+    }
+    fail_model = "bad-model"
+
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+    def do_GET(self):  # noqa: N802
+        if self.path.endswith("/models"):
+            auth = self.headers.get("Authorization", "")
+            if not auth.startswith("Bearer sk-"):
+                self._send_json(401, {"error": {"message": "unauthorized"}})
+                return
+            self._send_json(200, self.models_payload)
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        if self.path.endswith("/responses"):
+            if body.get("model") == self.fail_model:
+                self._send_json(403, {"error": {"code": "key_model_access_denied", "message": "denied"}})
+                return
+            self._send_json(200, {"id": "resp_test", "output_text": "OK"})
+            return
+        self._send_json(404, {"error": {"message": "not found"}})
+
+    def _send_json(self, code, payload):
+        data = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class CliContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), MockRelayHandler)
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}/v1"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="codex-switcher-contract-"))
+        self.codex_home = self.tmp / "codex-home"
+        self.fake_home = self.tmp / "home"
+        self.xdg_config = self.tmp / "xdg-config"
+        self.codex_home.mkdir(parents=True)
+        self.fake_home.mkdir(parents=True)
+        self.xdg_config.mkdir(parents=True)
+        self.fake_codex = self._make_fake_codex()
+        self.log_file = self.tmp / "codex-invoked.json"
+        self.cli = default_cli_command()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _make_fake_codex(self):
+        script_body = (
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:3] == ['debug', 'models', '--bundled']:\n"
+            "    print(json.dumps({'models': [\n"
+            "        {'slug': 'gpt-bundled', 'display_name': 'GPT Bundled', 'description': 'test', 'base_instructions': 'test', 'visibility': 'list', 'priority': 2},\n"
+            "        {'slug': 'codex-auto-review', 'display_name': 'Codex Auto Review', 'description': 'internal', 'visibility': 'hide', 'priority': 43},\n"
+            "    ]}))\n"
+            "    raise SystemExit(0)\n"
+            "log_path = os.environ.get('FAKE_CODEX_LOG')\n"
+            "if log_path:\n"
+            "    with open(log_path, 'w', encoding='utf-8') as f:\n"
+            "        json.dump({\n"
+            "            'codex_home': os.environ.get('CODEX_HOME', ''),\n"
+            "            'http_proxy': os.environ.get('HTTP_PROXY', ''),\n"
+            "            'https_proxy': os.environ.get('HTTPS_PROXY', ''),\n"
+            "            'openai_api_key': os.environ.get('OPENAI_API_KEY', ''),\n"
+            "            'args': args,\n"
+            "        }, f)\n"
+        )
+        if os.name == "nt":
+            py_file = self.tmp / "fake_codex.py"
+            py_file.write_text(script_body, encoding="utf-8")
+            cmd_file = self.tmp / "fake-codex.cmd"
+            cmd_file.write_text(f'@echo off\r\n"{sys.executable}" "{py_file}" %*\r\n', encoding="utf-8")
+            return cmd_file
+        bin_file = self.tmp / "fake-codex"
+        bin_file.write_text(f"#!{sys.executable}\n{script_body}", encoding="utf-8")
+        bin_file.chmod(bin_file.stat().st_mode | stat.S_IXUSR)
+        return bin_file
+
+    def run_cli(self, *args, env_extra=None, input_text=None):
+        env = os.environ.copy()
+        for k in (
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+            "CODEX_SWITCHER_PROXY",
+            "CODEX_SWITCHER_SHARED_HOME",
+            "CODEX_SWITCHER_NO_AUTO_SYNC",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+        ):
+            env.pop(k, None)
+        env.update(
+            {
+                "HOME": str(self.fake_home),
+                "USERPROFILE": str(self.fake_home),
+                "XDG_CONFIG_HOME": str(self.xdg_config),
+                "CODEX_SWITCHER_CODEX_HOME": str(self.codex_home),
+                "CODEX_SWITCHER_CODEX_BIN": str(self.fake_codex),
+                "FAKE_CODEX_LOG": str(self.log_file),
+            }
+        )
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(
+            self.cli + list(args),
+            env=env,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+    def write_profile(self, name, model="gpt-test", key="sk-0123456789abcdef", base_url=None, provider=None):
+        url = base_url if base_url is not None else self.base_url
+        prov = provider or name
+        p = self.codex_home / f"{name}.config.toml"
+        p.write_text(
+            f'model_provider = "{prov}"\n'
+            f'model = "{model}"\n'
+            f'model_catalog_json = "{name}-models.json"\n\n'
+            f"[model_providers.{prov}]\n"
+            f'name = "{prov}"\n'
+            f'base_url = "{url}"\n'
+            f'wire_api = "responses"\n'
+            f"requires_openai_auth = true\n"
+            f'experimental_bearer_token = "{key}"\n',
+            encoding="utf-8",
+        )
+        return p
+
+    def write_session(self, root_dir, sid, provider="custom", topic="测试会话主题", ts="2026-08-24T02:00:00.000Z"):
+        d = root_dir / "sessions" / "2026" / "08" / "24"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"rollout-2026-08-24T02-00-00-{sid}.jsonl"
+        lines = [
+            json.dumps(
+                {
+                    "timestamp": ts,
+                    "type": "session_meta",
+                    "payload": {
+                        "session_id": sid,
+                        "id": sid,
+                        "cwd": "/tmp",
+                        "model_provider": provider,
+                        "timestamp": ts,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            json.dumps(
+                {
+                    "timestamp": ts,
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": topic},
+                },
+                ensure_ascii=False,
+            ),
+        ]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def test_help_and_version(self):
+        r = self.run_cli("--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("codex-switcher", r.stdout)
+        v = self.run_cli("--version")
+        self.assertEqual(v.returncode, 0, v.stderr)
+        self.assertIn("codex-switcher", v.stdout)
+
+    def test_create_list_model_delete_purge(self):
+        r = self.run_cli("create", "my-relay")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        toml_path = self.codex_home / "my-relay.config.toml"
+        self.assertTrue(toml_path.is_file())
+        text = toml_path.read_text(encoding="utf-8")
+        self.assertIn('model_provider = "my-relay"', text)
+        self.assertIn("[model_providers.my-relay]", text)
+
+        # list & list --json must never expose bearer token
+        r_list = self.run_cli("list")
+        self.assertEqual(r_list.returncode, 0, r_list.stderr)
+        self.assertIn("my-relay", r_list.stdout)
+
+        r_json = self.run_cli("list", "--json")
+        self.assertEqual(r_json.returncode, 0, r_json.stderr)
+        items = json.loads(r_json.stdout)
+        self.assertTrue(any(i["name"] == "my-relay" for i in items))
+        for item in items:
+            self.assertNotIn("experimental_bearer_token", item)
+            self.assertIn("key_ok", item)
+            self.assertIn("home", item)
+            self.assertIn("sessions", item)
+
+        # model direct & interactive switching
+        (self.codex_home / "my-relay-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-5.5"}, {"slug": "gpt-6.1-sol"}]}),
+            encoding="utf-8",
+        )
+        r_m = self.run_cli("model", "my-relay", "gpt-6.1-sol")
+        self.assertEqual(r_m.returncode, 0, r_m.stderr)
+        self.assertIn('model = "gpt-6.1-sol"', toml_path.read_text(encoding="utf-8"))
+
+        r_mi = self.run_cli("model", "my-relay", input_text="1\n")
+        self.assertEqual(r_mi.returncode, 0, r_mi.stderr)
+        self.assertIn('model = "gpt-5.5"', toml_path.read_text(encoding="utf-8"))
+
+        # delete --yes --purge removes config, catalog, and isolated home
+        (self.codex_home / "profiles" / "my-relay").mkdir(parents=True)
+        r_del = self.run_cli("delete", "my-relay", "--yes", "--purge")
+        self.assertEqual(r_del.returncode, 0, r_del.stderr)
+        self.assertFalse(toml_path.exists())
+        self.assertFalse((self.codex_home / "my-relay-models.json").exists())
+        self.assertFalse((self.codex_home / "profiles" / "my-relay").exists())
+
+    def test_sync_models_and_refresh_generated_metadata(self):
+        self.write_profile("demo")
+        (self.codex_home / "models_cache.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test", "display_name": "GPT Test", "priority": 1}]}),
+            encoding="utf-8",
+        )
+        (self.codex_home / "demo-models.json").write_text(
+            json.dumps({"models": [{"slug": "removed-model", "display_name": "Removed"}]}),
+            encoding="utf-8",
+        )
+        r = self.run_cli("sync-models", "demo")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("新增 3 个模型", r.stdout)
+        self.assertIn("自动生成 1 个模型条目：unknown-model", r.stdout)
+        self.assertIn("删除 1 个远端已下架模型：removed-model", r.stdout)
+        self.assertIn("忽略 1 个非用户可选模型：codex-auto-review", r.stdout)
+
+        cat = json.loads((self.codex_home / "demo-models.json").read_text(encoding="utf-8"))
+        slugs = [m["slug"] for m in cat["models"]]
+        self.assertEqual(set(slugs), {"gpt-test", "gpt-bundled", "unknown-model"})
+        self.assertIn("removed-model", (self.codex_home / "demo-models.json.bak").read_text(encoding="utf-8"))
+
+        # Refresh when official metadata appears in cache
+        (self.codex_home / "models_cache.json").write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {"slug": "gpt-test", "display_name": "GPT Test", "description": "test", "priority": 1},
+                        {
+                            "slug": "unknown-model",
+                            "display_name": "Unknown Official",
+                            "description": "official metadata",
+                            "priority": 6,
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        r2 = self.run_cli("sync-models", "demo")
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertIn("更新 1 个自动生成条目：unknown-model", r2.stdout)
+        cat_text = (self.codex_home / "demo-models.json").read_text(encoding="utf-8")
+        self.assertIn("official metadata", cat_text)
+        self.assertNotIn("Auto-discovered provider model; metadata template:", cat_text)
+
+    def test_sync_models_all_and_doctor_and_probe(self):
+        self.write_profile("good", model="gpt-test")
+        self.write_profile("bad", model="bad-model")
+        r_all = self.run_cli("sync-models", "--all")
+        self.assertEqual(r_all.returncode, 0, r_all.stderr + r_all.stdout)
+        self.assertIn("批量同步完成：成功 2 个，失败 0 个。", r_all.stdout)
+
+        r_doc = self.run_cli("doctor", "good")
+        self.assertEqual(r_doc.returncode, 0, r_doc.stderr + r_doc.stdout)
+        self.assertIn("全部检查通过", r_doc.stdout)
+
+        r_test_ok = self.run_cli("test", "good")
+        self.assertEqual(r_test_ok.returncode, 0, r_test_ok.stderr + r_test_ok.stdout)
+        self.assertIn("POST /responses 默认模型 gpt-test", r_test_ok.stdout)
+
+        r_test_bad = self.run_cli("test", "bad")
+        self.assertNotEqual(r_test_bad.returncode, 0)
+        self.assertIn("[FAIL]", r_test_bad.stdout)
+
+        # Incomplete profile should fail doctor
+        (self.codex_home / "broken.config.toml").write_text('model = "gpt-5.5"\n', encoding="utf-8")
+        r_doc_bad = self.run_cli("doctor", "broken")
+        self.assertNotEqual(r_doc_bad.returncode, 0)
+
+    def test_isolated_home_and_shared_mode_and_official_proxy(self):
+        self.write_profile("demo")
+        (self.codex_home / "demo-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test"}]}),
+            encoding="utf-8",
+        )
+        (self.codex_home / "skills" / "sample").mkdir(parents=True)
+        (self.codex_home / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
+
+        r = self.run_cli("demo", "--version", env_extra={"OPENAI_API_KEY": "should-be-cleared"})
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        info = json.loads(self.log_file.read_text(encoding="utf-8"))
+        expected_home = self.codex_home / "profiles" / "demo"
+        self.assertEqual(Path(info["codex_home"]).resolve(), expected_home.resolve())
+        self.assertEqual(info["args"], ["--version"])
+        self.assertEqual(info["openai_api_key"], "")
+        self.assertTrue((expected_home / "skills").exists())
+        self.assertTrue((expected_home / "AGENTS.md").exists())
+        self.assertTrue((expected_home / "demo-models.json").exists())
+
+        # Preserve [projects.*] added to isolated config.toml
+        cfg_file = expected_home / "config.toml"
+        with cfg_file.open("a", encoding="utf-8") as f:
+            f.write('\n[projects."/tmp/kept"]\ntrust_level = "trusted"\n')
+        r2 = self.run_cli("demo", "--version")
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+        self.assertIn('[projects."/tmp/kept"]', cfg_file.read_text(encoding="utf-8"))
+
+        # --shared mode falls back to primary CODEX_HOME with --profile
+        r_sh = self.run_cli("demo", "--shared", "--version")
+        self.assertEqual(r_sh.returncode, 0, r_sh.stderr + r_sh.stdout)
+        info_sh = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_sh["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertEqual(info_sh["args"], ["--profile", "demo", "--version"])
+
+        # official proxy config applies ONLY to official, existing env takes precedence
+        proxy_dir = self.xdg_config / "codex-switcher"
+        proxy_dir.mkdir(parents=True)
+        (proxy_dir / "proxy").write_text("http://127.0.0.1:7897\n", encoding="utf-8")
+
+        r_off = self.run_cli("official", "resume", "sess-1")
+        self.assertEqual(r_off.returncode, 0, r_off.stderr + r_off.stdout)
+        info_off = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(info_off["http_proxy"], "http://127.0.0.1:7897")
+        self.assertEqual(info_off["https_proxy"], "http://127.0.0.1:7897")
+        self.assertIn("resume", info_off["args"])
+        self.assertIn("sess-1", info_off["args"])
+
+        r_off_env = self.run_cli("official", env_extra={"HTTPS_PROXY": "http://existing:8080"})
+        self.assertEqual(r_off_env.returncode, 0, r_off_env.stderr + r_off_env.stdout)
+        info_env = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(info_env["http_proxy"], "")
+        self.assertEqual(info_env["https_proxy"], "http://existing:8080")
+
+        r_non_off = self.run_cli("demo", "--version")
+        self.assertEqual(r_non_off.returncode, 0, r_non_off.stderr + r_non_off.stdout)
+        info_non_off = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(info_non_off["http_proxy"], "")
+        self.assertEqual(info_non_off["https_proxy"], "")
+
+    def test_sessions_rename_copy_move_remove_stats(self):
+        self.write_profile("alpha")
+        self.write_profile("beta")
+        sid = "019fabc1-2222-3333-4444-555566667777"
+        src = self.write_session(self.codex_home, sid, provider="openai", topic="原始主题")
+
+        r_ls = self.run_cli("sessions", "--profile", "official")
+        self.assertEqual(r_ls.returncode, 0, r_ls.stderr + r_ls.stdout)
+        self.assertIn(sid, r_ls.stdout)
+        self.assertIn("原始主题", r_ls.stdout)
+
+        r_rn = self.run_cli("sessions", "rename", sid, "自定义主题")
+        self.assertEqual(r_rn.returncode, 0, r_rn.stderr + r_rn.stdout)
+        self.assertEqual((src.with_name(src.name + ".name")).read_text(encoding="utf-8").strip(), "自定义主题")
+
+        r_cp = self.run_cli("sessions", "copy", sid, "alpha")
+        self.assertEqual(r_cp.returncode, 0, r_cp.stderr + r_cp.stdout)
+        alpha_file = self.codex_home / "profiles" / "alpha" / "sessions" / "2026" / "08" / "24" / src.name
+        self.assertTrue(alpha_file.is_file())
+        self.assertTrue(alpha_file.with_name(alpha_file.name + ".name").is_file())
+        self.assertIn('"model_provider": "alpha"', alpha_file.read_text(encoding="utf-8"))
+        self.assertTrue(src.is_file())
+
+        r_st = self.run_cli("stats")
+        self.assertEqual(r_st.returncode, 0, r_st.stderr + r_st.stdout)
+        self.assertIn("按 Profile：", r_st.stdout)
+        self.assertIn("按 Provider：", r_st.stdout)
+
+        r_mv = self.run_cli("sessions", "move", sid, "beta")
+        self.assertEqual(r_mv.returncode, 0, r_mv.stderr + r_mv.stdout)
+        self.assertFalse(src.exists())
+        beta_file = self.codex_home / "profiles" / "beta" / "sessions" / "2026" / "08" / "24" / src.name
+        self.assertTrue(beta_file.is_file())
+
+        # Remove from alpha
+        r_rm_cancel = self.run_cli("sessions", "rm", sid, input_text="n\n")
+        self.assertEqual(r_rm_cancel.returncode, 0, r_rm_cancel.stderr + r_rm_cancel.stdout)
+        self.assertIn("已取消", r_rm_cancel.stdout)
+
+        r_rm = self.run_cli("sessions", "rm", sid, input_text="y\n")
+        self.assertEqual(r_rm.returncode, 0, r_rm.stderr + r_rm.stdout)
+        self.assertIn("已删除会话", r_rm.stdout)
+
+        # Clear rename on remaining copy
+        r_clr = self.run_cli("sessions", "rename", sid)
+        self.assertEqual(r_clr.returncode, 0, r_clr.stderr + r_clr.stdout)
+        self.assertIn("已清除", r_clr.stdout)
+
+    def test_completions(self):
+        self.write_profile("demo")
+        (self.codex_home / "demo-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-5.5"}, {"slug": "gpt-6.1-sol"}]}),
+            encoding="utf-8",
+        )
+        sid = "019fabc1-2222-3333-4444-555566667777"
+        self.write_session(self.codex_home, sid, topic="补全测试主题")
+
+        cases = [
+            ((), "sessions"),
+            ((), "test"),
+            (("sync-models", "--a"), "--all"),
+            (("test", "--a"), "--all-models"),
+            (("model", "demo", "gpt"), "gpt-6.1-sol"),
+            (("sessions", "rm", "019"), sid),
+            (("sessions", "copy", sid, "d"), "demo"),
+            (("delete", "demo", "--p"), "--purge"),
+            (("completion", "bash"), "bash"),
+        ]
+        for args, expected in cases:
+            r = self.run_cli("__complete", *args)
+            self.assertEqual(r.returncode, 0, f"__complete {args}: {r.stderr}")
+            self.assertIn(expected, r.stdout, f"__complete {args} missing {expected!r}: {r.stdout!r}")
+
+        for sh_name, marker in (
+            ("bash", "_codex_switcher_complete"),
+            ("zsh", "compdef"),
+            ("fish", "complete -c codex-switcher"),
+        ):
+            r = self.run_cli("completion", sh_name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(marker, r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
