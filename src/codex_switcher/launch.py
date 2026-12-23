@@ -1,0 +1,157 @@
+"""Process launching for Codex CLI (official / isolated / shared) and VS Code."""
+
+import os
+from pathlib import Path
+import subprocess
+from typing import Dict, List, Optional
+
+from .catalog import sync_models
+from .errors import SwitcherError
+from .homes import prepare_profile_home
+from .paths import find_codex, find_vscode, get_codex_home, get_profile_config_path, get_proxy_config_path, is_windows
+from .profiles import get_catalog_name, is_official_alias, reject_reserved_name, validate_name
+
+_PROVIDER_ENV_VARS = (
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_BASE_URL",
+    "OPENAI_API_KEY",
+)
+
+_OFFICIAL_CLEAR_ENV_VARS = (
+    "CODEX_SWITCHER_HOME",
+    "CODEX_SWITCHER_CODEX_BIN",
+    "CODEX_SWITCHER_VSCODE_BIN",
+    "CODEX_SWITCHER_EDITOR",
+)
+
+_EXISTING_PROXY_ENV_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+def _clear_provider_env(env: Dict[str, str]) -> None:
+    for var in _PROVIDER_ENV_VARS:
+        env.pop(var, None)
+
+
+def _apply_official_proxy(env: Dict[str, str]) -> None:
+    proxy_url = env.get("CODEX_SWITCHER_PROXY", "").strip()
+    if not proxy_url:
+        if any(env.get(k) for k in _EXISTING_PROXY_ENV_VARS):
+            return
+        proxy_file = get_proxy_config_path()
+        if not proxy_file.is_file():
+            return
+        try:
+            with proxy_file.open(encoding="utf-8", errors="replace") as f:
+                proxy_url = f.readline().strip()
+        except OSError:
+            return
+    if not proxy_url:
+        return
+    if not proxy_url.startswith(("http://", "https://")):
+        raise SwitcherError("代理地址需以 http:// 或 https:// 开头。")
+    env["HTTP_PROXY"] = proxy_url
+    env["HTTPS_PROXY"] = proxy_url
+
+
+def _exec_or_run(cmd: List[str], env: Dict[str, str]) -> int:
+    env.pop("ELECTRON_RUN_AS_NODE", None)
+    if is_windows():
+        res = subprocess.run(cmd, env=env, check=False)
+        return res.returncode
+    os.execvpe(cmd[0], cmd, env)
+    return 0  # pragma: no cover - execvpe replaces process
+
+
+def launch_official(extra_args: List[str], codex_home: Optional[Path] = None) -> int:
+    home = codex_home or get_codex_home()
+    codex_bin = find_codex()
+    env = os.environ.copy()
+    for var in _OFFICIAL_CLEAR_ENV_VARS:
+        env.pop(var, None)
+    _clear_provider_env(env)
+    _apply_official_proxy(env)
+    env["CODEX_HOME"] = str(home)
+    print("已清理第三方 Provider 环境，正在使用官方 OpenAI Codex。")
+    cmd = [codex_bin, "-c", 'model_provider="openai"'] + list(extra_args)
+    return _exec_or_run(cmd, env)
+
+
+def launch_profile(name: str, extra_args: List[str], codex_home: Optional[Path] = None) -> int:
+    validate_name(name)
+    reject_reserved_name(name)
+    home = codex_home or get_codex_home()
+    profile_file = get_profile_config_path(home, name)
+    if not profile_file.is_file():
+        raise SwitcherError(f"不存在 profile：{name}")
+
+    args = list(extra_args)
+    shared_mode = os.environ.get("CODEX_SWITCHER_SHARED_HOME") == "1"
+    if args and args[0] == "--shared":
+        shared_mode = True
+        args = args[1:]
+
+    if os.environ.get("CODEX_SWITCHER_NO_AUTO_SYNC") != "1":
+        catalog_path = home / get_catalog_name(profile_file, name)
+        if not catalog_path.is_file():
+            try:
+                sync_models(name, home)
+                print(f"已自动生成模型目录：{catalog_path}")
+            except SwitcherError as exc:
+                print(f"警告：模型同步失败，/model 可能不可用；可执行 codex-switcher sync-models {name} 重试。{exc}")
+
+    codex_bin = find_codex()
+    env = os.environ.copy()
+    _clear_provider_env(env)
+
+    if shared_mode:
+        env["CODEX_HOME"] = str(home)
+        cmd = [codex_bin, "--profile", name] + args
+    else:
+        p_home = prepare_profile_home(home, name)
+        env["CODEX_HOME"] = str(p_home)
+        cmd = [codex_bin] + args
+    return _exec_or_run(cmd, env)
+
+
+def launch_vscode(name: str, extra_args: List[str], codex_home: Optional[Path] = None) -> int:
+    validate_name(name)
+    home = codex_home or get_codex_home()
+    env = os.environ.copy()
+
+    if is_official_alias(name):
+        for var in _OFFICIAL_CLEAR_ENV_VARS:
+            env.pop(var, None)
+        _clear_provider_env(env)
+        _apply_official_proxy(env)
+        vscode_home = home
+    else:
+        reject_reserved_name(name)
+        vscode_home = prepare_profile_home(home, name)
+
+    vscode_bin = find_vscode()
+    args = list(extra_args)
+    isolated = False
+    if args and args[0] == "--isolated":
+        isolated = True
+        args = args[1:]
+
+    env["CODEX_HOME"] = str(vscode_home)
+    print(f"正在启动 VS Code Codex，供应商：{name}")
+    print(f"CODEX_HOME={vscode_home}")
+    if not isolated:
+        print("如果 VS Code 已经打开，请先完全退出再运行；否则旧窗口可能继续使用旧供应商。")
+        cmd = [vscode_bin, "--new-window"] + args
+    else:
+        data_home = home / "codex-switcher-vscode-data" / name
+        data_home.mkdir(parents=True, exist_ok=True)
+        print(f"使用独立 VS Code 用户数据目录：{data_home}")
+        cmd = [vscode_bin, "--new-window", "--user-data-dir", str(data_home)] + args
+    return _exec_or_run(cmd, env)

@@ -1,0 +1,167 @@
+"""Unit tests for codex_switcher core modules."""
+
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from codex_switcher.catalog import merge_model_catalog  # noqa: E402
+from codex_switcher.homes import sync_profile_config  # noqa: E402
+from codex_switcher.profiles import create_profile, is_placeholder_key, validate_name  # noqa: E402
+from codex_switcher.errors import SwitcherError  # noqa: E402
+from codex_switcher.sessions import format_topic, read_topic  # noqa: E402
+from codex_switcher.toml_edit import (  # noqa: E402
+    _parse_toml_fallback,
+    get_toml_string,
+    parse_toml,
+    set_top_level_string,
+)
+
+
+class TomlEditTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cs-unit-toml-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_parse_fallback_and_comments(self):
+        raw = (
+            '# top comment\n'
+            'model = "gpt-6.1-sol" # inline comment\n'
+            "model_provider = 'my.relay'\n"
+            "\n"
+            '[model_providers."my.relay"]\n'
+            'base_url = "https://example.com/v1#keep"\n'
+            'experimental_bearer_token = "sk-1234567890"\n'
+        )
+        parsed = _parse_toml_fallback(raw)
+        self.assertEqual(parsed["model"], "gpt-6.1-sol")
+        self.assertEqual(parsed["model_provider"], "my.relay")
+        self.assertEqual(parsed["model_providers"]["my.relay"]["base_url"], "https://example.com/v1#keep")
+
+        # Full parser produces identical values
+        full = parse_toml(raw)
+        self.assertEqual(full["model"], "gpt-6.1-sol")
+        self.assertEqual(full["model_providers"]["my.relay"]["base_url"], "https://example.com/v1#keep")
+
+    def test_set_top_level_preserves_comments_and_sections(self):
+        p = self.tmp / "demo.config.toml"
+        p.write_text(
+            "# keep me\n"
+            'model = "old-model"\n'
+            'model_provider = "demo"\n\n'
+            "[model_providers.demo]\n"
+            'model = "nested-must-not-change"\n'
+            'base_url = "https://example.com/v1"\n',
+            encoding="utf-8",
+        )
+        set_top_level_string(p, "model", "new-model")
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("# keep me", text)
+        self.assertIn('model = "new-model"', text)
+        self.assertIn('model = "nested-must-not-change"', text)
+        self.assertEqual(get_toml_string(p, "model"), "new-model")
+
+    def test_set_top_level_inserts_before_first_section(self):
+        p = self.tmp / "demo.config.toml"
+        p.write_text("[model_providers.demo]\nbase_url = \"https://example.com/v1\"\n", encoding="utf-8")
+        set_top_level_string(p, "model_catalog_json", "demo-models.json")
+        lines = p.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], 'model_catalog_json = "demo-models.json"')
+
+
+class CoreLogicTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cs-unit-core-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_validate_name_and_placeholder_keys(self):
+        validate_name("loctek-llm")
+        validate_name("my.relay_1")
+        with self.assertRaises(SwitcherError):
+            validate_name("bad/name")
+        with self.assertRaises(SwitcherError):
+            validate_name("")
+        self.assertTrue(is_placeholder_key(""))
+        self.assertTrue(is_placeholder_key("<你的Key>"))
+        self.assertTrue(is_placeholder_key("short"))
+        self.assertFalse(is_placeholder_key("sk-0123456789abcdef"))
+
+    def test_create_profile_quotes_dotted_provider_table(self):
+        p = create_profile("a.b", self.tmp)
+        text = p.read_text(encoding="utf-8")
+        self.assertIn('model_provider = "a.b"', text)
+        self.assertIn('[model_providers."a.b"]', text)
+
+    def test_sync_profile_config_preserves_projects_and_tui(self):
+        src = self.tmp / "src.toml"
+        dst = self.tmp / "dst.toml"
+        base = self.tmp / "base.toml"
+        src.write_text('model = "m1"\n\n[model_providers.demo]\nbase_url = "https://x/v1"\n', encoding="utf-8")
+        dst.write_text('[projects."/repo"]\ntrust_level = "trusted"\n', encoding="utf-8")
+        base.write_text('[tui]\nrecap_2026_seen = true\n\n[projects."/repo"]\ntrust_level = "other"\n', encoding="utf-8")
+        sync_profile_config(src, dst, base)
+        out = dst.read_text(encoding="utf-8")
+        self.assertIn('model = "m1"', out)
+        self.assertIn('trust_level = "trusted"', out)
+        self.assertNotIn('trust_level = "other"', out)
+        self.assertIn("recap_2026_seen = true", out)
+
+    def test_merge_model_catalog_adds_generates_refreshes_removes(self):
+        cat = self.tmp / "demo-models.json"
+        cat.write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {"slug": "old-removed", "display_name": "Old"},
+                        {
+                            "slug": "mystery-x",
+                            "display_name": "Mystery-X",
+                            "description": "Auto-discovered provider model; metadata template: gpt-test",
+                            "priority": 0,
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        sources = [
+            [
+                {"slug": "gpt-test", "display_name": "GPT Test", "description": "official", "priority": 5},
+                {"slug": "codex-auto-review", "visibility": "hide", "priority": 99},
+                {"slug": "mystery-x", "display_name": "Mystery Official", "description": "now official", "priority": 4},
+            ]
+        ]
+        models, report = merge_model_catalog(
+            ["gpt-test", "mystery-x", "brand-new-api", "codex-auto-review"],
+            cat,
+            sources,
+        )
+        slugs = [m["slug"] for m in models]
+        self.assertEqual(slugs, ["gpt-test", "mystery-x", "brand-new-api"])
+        self.assertEqual(report["removed"], ["old-removed"])
+        self.assertEqual(report["ignored"], ["codex-auto-review"])
+        self.assertEqual(report["refreshed"], ["mystery-x"])
+        self.assertEqual(report["generated"], ["brand-new-api"])
+
+    def test_read_and_format_topic(self):
+        s = self.tmp / "s.jsonl"
+        s.write_text(
+            json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "hello\nworld"}}) + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(format_topic(read_topic(s)), "hello world")
+        s.with_name("s.jsonl.name").write_text("custom title\n", encoding="utf-8")
+        self.assertEqual(format_topic(read_topic(s)), "custom title")
+
+
+if __name__ == "__main__":
+    unittest.main()

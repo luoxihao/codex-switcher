@@ -1,0 +1,102 @@
+"""Isolated per-profile CODEX_HOME setup and config synchronization."""
+
+import os
+from pathlib import Path
+from typing import Optional
+
+from .errors import SwitcherError, write_text_atomic
+from .paths import get_profile_config_path, get_profile_home, is_windows, link_shared_asset
+from .profiles import get_catalog_name
+from .toml_edit import split_sections
+
+SHARED_ASSETS = (
+    "auth.json",
+    "AGENTS.md",
+    "models_cache.json",
+    "skills",
+    "rules",
+    "plugins",
+    "vendor_imports",
+)
+
+
+def _is_preservable(sec_name: str) -> bool:
+    return (
+        sec_name == "projects"
+        or sec_name.startswith("projects.")
+        or sec_name == "tui"
+        or sec_name.startswith("tui.")
+    )
+
+
+def sync_profile_config(src_path: Path, dst_path: Path, base_path: Optional[Path] = None) -> None:
+    """Sync profile TOML into isolated CODEX_HOME while preserving [projects.*] / [tui.*]."""
+    src_text = src_path.read_text(encoding="utf-8")
+    src_header, src_sections = split_sections(src_text)
+    seen = {name for name, _ in src_sections}
+    preserved = []
+
+    for candidate in (dst_path, base_path):
+        if not candidate or not candidate.is_file():
+            continue
+        try:
+            _, secs = split_sections(candidate.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        for sec_name, sec_lines in secs:
+            if _is_preservable(sec_name) and sec_name not in seen:
+                seen.add(sec_name)
+                preserved.append((sec_name, sec_lines))
+
+    out = list(src_header)
+    for _, lines in src_sections:
+        if out and not out[-1].endswith("\n"):
+            out.append("\n")
+        out.extend(lines)
+    for _, lines in preserved:
+        if out and not out[-1].endswith("\n"):
+            out.append("\n")
+        if out and out[-1].strip():
+            out.append("\n")
+        out.extend(lines)
+
+    write_text_atomic(dst_path, "".join(out), mode=0o600)
+
+
+def prepare_profile_home(codex_home: Path, name: str) -> Path:
+    """Create or refresh ~/.codex/profiles/<name> with shared asset links."""
+    profile_file = get_profile_config_path(codex_home, name)
+    if not profile_file.is_file():
+        raise SwitcherError(f"不存在 profile：{name}")
+
+    p_home = get_profile_home(codex_home, name)
+    p_home.mkdir(parents=True, exist_ok=True)
+    if not is_windows():
+        try:
+            os.chmod(p_home, 0o700)
+        except OSError:
+            pass
+
+    sync_profile_config(profile_file, p_home / "config.toml", codex_home / "config.toml")
+    link_shared_asset(profile_file, p_home / f"{name}.config.toml")
+
+    catalog = get_catalog_name(profile_file, name)
+    catalog_src = codex_home / catalog
+    if catalog_src.is_file():
+        link_shared_asset(catalog_src, p_home / catalog)
+
+    for asset in SHARED_ASSETS:
+        link_shared_asset(codex_home / asset, p_home / asset)
+
+    return p_home
+
+
+def refresh_profile_catalog_link(codex_home: Path, name: str) -> None:
+    p_home = get_profile_home(codex_home, name)
+    if not p_home.is_dir():
+        return
+    profile_file = get_profile_config_path(codex_home, name)
+    catalog = get_catalog_name(profile_file, name)
+    catalog_src = codex_home / catalog
+    if catalog_src.is_file():
+        link_shared_asset(catalog_src, p_home / catalog)
