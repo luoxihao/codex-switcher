@@ -21,34 +21,69 @@ $codexHome = if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_CODEX_HOM
 } else {
     Join-Path $env:USERPROFILE '.codex'
 }
-
-New-Item -ItemType Directory -Force -Path $binDir, $codexHome | Out-Null
-
-$sourcePs1 = Join-Path $platformDir 'bin\codex-switcher-main.ps1'
-$sourceCmd = Join-Path $platformDir 'bin\codex-switcher.cmd'
-if (-not (Test-Path -LiteralPath $sourcePs1 -PathType Leaf) -or -not (Test-Path -LiteralPath $sourceCmd -PathType Leaf)) {
-    throw "找不到 Windows 版文件：$sourcePs1 或 $sourceCmd"
+$libDir = if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_LIB_DIR)) {
+    $env:CODEX_SWITCHER_LIB_DIR.TrimEnd('\')
+} else {
+    Join-Path $env:LOCALAPPDATA 'codex-switcher\lib'
 }
 
-$installedPs1 = Join-Path $binDir 'codex-switcher-main.ps1'
-Copy-Item -LiteralPath $sourcePs1 -Destination $installedPs1 -Force
+# Verify Python 3.8+
+$pyExe = $null
+$pyArgs = @()
+if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_PYTHON)) {
+    $pyExe = $env:CODEX_SWITCHER_PYTHON
+} elseif (Get-Command py -ErrorAction SilentlyContinue) {
+    $pyExe = 'py'
+    $pyArgs = @('-3')
+} elseif (Get-Command python -ErrorAction SilentlyContinue) {
+    $pyExe = 'python'
+}
+if ($null -eq $pyExe) {
+    throw '未找到 Python 3（codex-switcher 4.0 需要 Python 3.8+）。请先运行：winget install Python.Python.3.12'
+}
+& $pyExe @pyArgs -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)'
+if ($LASTEXITCODE -ne 0) {
+    throw 'Python 版本过低，codex-switcher 4.0 需要 Python 3.8+。'
+}
+
+$srcPkg = Join-Path $repoRoot 'src\codex_switcher'
+$sourceCmd = Join-Path $platformDir 'bin\codex-switcher.cmd'
+if (-not (Test-Path -LiteralPath $srcPkg -PathType Container) -or -not (Test-Path -LiteralPath $sourceCmd -PathType Leaf)) {
+    throw "找不到核心源码目录或启动器：$srcPkg 或 $sourceCmd"
+}
+
+New-Item -ItemType Directory -Force -Path $binDir, $codexHome, $libDir | Out-Null
+
+$destPkg = Join-Path $libDir 'codex_switcher'
+if (Test-Path -LiteralPath $destPkg) {
+    Remove-Item -LiteralPath $destPkg -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $destPkg | Out-Null
+Get-ChildItem -LiteralPath $srcPkg -Filter '*.py' -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destPkg $_.Name) -Force
+}
+Write-Output "已安装核心模块：$destPkg"
+
 Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $binDir 'codex-switcher.cmd') -Force
-$stalePs1 = Join-Path $binDir 'codex-switcher.ps1'
-if (Test-Path -LiteralPath $stalePs1 -PathType Leaf) {
-    Remove-Item -LiteralPath $stalePs1 -Force
-    Write-Output "已移除旧版：$stalePs1"
+foreach ($stale in @('codex-switcher-main.ps1', 'codex-switcher.ps1')) {
+    $stalePath = Join-Path $binDir $stale
+    if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
+        Remove-Item -LiteralPath $stalePath -Force
+        Write-Output "已移除旧版：$stalePath"
+    }
 }
 Write-Output "已安装命令：$(Join-Path $binDir 'codex-switcher.cmd')"
 
 foreach ($relativeDir in @('bin', 'codex-switcher-package\bin')) {
     $targetDir = Join-Path $codexHome $relativeDir
     if (Test-Path -LiteralPath $targetDir -PathType Container) {
-        Copy-Item -LiteralPath $sourcePs1 -Destination (Join-Path $targetDir 'codex-switcher-main.ps1') -Force
         Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $targetDir 'codex-switcher.cmd') -Force
-        $staleTarget = Join-Path $targetDir 'codex-switcher.ps1'
-        if (Test-Path -LiteralPath $staleTarget -PathType Leaf) {
-            Remove-Item -LiteralPath $staleTarget -Force
-            Write-Output "已移除旧版：$staleTarget"
+        foreach ($stale in @('codex-switcher-main.ps1', 'codex-switcher.ps1')) {
+            $staleTarget = Join-Path $targetDir $stale
+            if (Test-Path -LiteralPath $staleTarget -PathType Leaf) {
+                Remove-Item -LiteralPath $staleTarget -Force
+                Write-Output "已移除旧版：$staleTarget"
+            }
         }
         Write-Output "已同步 Codex 内部命令：$(Join-Path $targetDir 'codex-switcher.cmd')"
     }

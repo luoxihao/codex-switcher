@@ -41,6 +41,7 @@ def get_completion_search_dirs() -> list:
     repo_root = here.parents[1] if len(here.parents) > 1 else here
     dirs = [
         here.parent / "completions",
+        here.parents[1] / "completions" if len(here.parents) > 1 else here,
         repo_root / "platforms" / "unix" / "completions",
         repo_root / "platforms" / "windows" / "completions",
         Path.home() / ".local" / "share" / "codex-switcher" / "completions",

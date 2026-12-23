@@ -5,8 +5,33 @@ package_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 repo_root=$(CDPATH= cd "$package_dir/../.." && pwd)
 bin_dir=${CODEX_SWITCHER_BIN_DIR:-$HOME/.local/bin}
 codex_home_dir=${CODEX_SWITCHER_CODEX_HOME:-$HOME/.codex}
+lib_dir=${CODEX_SWITCHER_LIB_DIR:-$HOME/.local/share/codex-switcher/lib}
 
-mkdir -p "$bin_dir"
+python_bin=${CODEX_SWITCHER_PYTHON:-$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)}
+if [ -z "$python_bin" ]; then
+  echo "错误：未找到 Python 3（需要 3.8+）。请先安装 python3。" >&2
+  exit 1
+fi
+if ! "$python_bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)'; then
+  echo "错误：Python 版本过低，codex-switcher 4.0 需要 Python 3.8+。" >&2
+  exit 1
+fi
+
+src_pkg="$repo_root/src/codex_switcher"
+if [ ! -d "$src_pkg" ]; then
+  echo "错误：找不到核心源码目录：$src_pkg" >&2
+  exit 1
+fi
+
+mkdir -p "$bin_dir" "$lib_dir"
+rm -rf "$lib_dir/codex_switcher"
+mkdir -p "$lib_dir/codex_switcher"
+for py_file in "$src_pkg"/*.py; do
+  [ -f "$py_file" ] || continue
+  install -m 0644 "$py_file" "$lib_dir/codex_switcher/$(basename "$py_file")"
+done
+echo "已安装核心模块：$lib_dir/codex_switcher"
+
 install -m 0755 "$package_dir/bin/codex-switcher" "$bin_dir/codex-switcher"
 
 if [ -d "$codex_home_dir/bin" ]; then

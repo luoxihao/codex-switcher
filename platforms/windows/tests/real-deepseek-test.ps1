@@ -13,7 +13,7 @@ if (-not $key.StartsWith('sk-')) {
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-$switcher = Join-Path $repoRoot 'platforms\windows\bin\codex-switcher-main.ps1'
+$switcher = Join-Path $repoRoot 'platforms\windows\bin\codex-switcher.cmd'
 $asset = Join-Path $repoRoot 'assets\deepseek-models.json'
 $root = Join-Path $env:TEMP ("codex-switcher-real-ds-" + [guid]::NewGuid().ToString('N'))
 $endpointFile = Join-Path $env:TEMP ("ds-endpoint-" + [guid]::NewGuid().ToString('N') + '.json')

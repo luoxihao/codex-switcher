@@ -14,6 +14,11 @@ $codexHome = if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_CODEX_HOM
 } else {
     Join-Path $env:USERPROFILE '.codex'
 }
+$libDir = if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_LIB_DIR)) {
+    $env:CODEX_SWITCHER_LIB_DIR.TrimEnd('\')
+} else {
+    Join-Path $env:LOCALAPPDATA 'codex-switcher\lib'
+}
 $completionDir = if (-not [string]::IsNullOrWhiteSpace($env:CODEX_SWITCHER_COMPLETIONS_DIR)) {
     $env:CODEX_SWITCHER_COMPLETIONS_DIR
 } else {
@@ -39,6 +44,13 @@ foreach ($target in $targets) {
         $removed = 1
         Write-Output "已删除：$target"
     }
+}
+
+$pkgDir = Join-Path $libDir 'codex_switcher'
+if (Test-Path -LiteralPath $pkgDir -PathType Container) {
+    Remove-Item -LiteralPath $pkgDir -Recurse -Force
+    $removed = 1
+    Write-Output "已删除：$pkgDir"
 }
 
 $marker = Join-Path $env:LOCALAPPDATA 'codex-switcher\path-added.txt'
@@ -79,4 +91,4 @@ if ($removed -eq 0) {
 
 Write-Output ''
 Write-Output 'codex-switcher Windows 版卸载完成。'
-Write-Output '保留：Profile TOML、auth.json、config.toml、deepseek-models.json、Codex CLI。'
+Write-Output '保留：Profile TOML、auth.json、config.toml、deepseek-models.json、profiles/、Codex CLI。'
