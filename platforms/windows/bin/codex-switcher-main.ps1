@@ -138,23 +138,170 @@ function New-ProfileTemplate {
         throw "profile 已存在，不会覆盖：$target"
     }
     New-Item -ItemType Directory -Force -Path $CodexHome | Out-Null
+    $providerSection = if ($Name.Contains('.')) { "`"$Name`"" } else { $Name }
     $content = @"
-model_provider = "openai-proxy"
+model_provider = "$Name"
 model = "gpt-5.5"
 review_model = "gpt-5.5"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "high"
 disable_response_storage = true
 network_access = "enabled"
 model_catalog_json = "$Name-models.json"
+plan_mode_reasoning_effort = "high"
+approvals_reviewer = "auto_review"
 
-[model_providers.openai-proxy]
-name = "OpenAI 兼容中转"
+[model_providers.$providerSection]
+name = "$Name"
 base_url = "https://你的中转站/v1"
 wire_api = "responses"
 requires_openai_auth = true
 experimental_bearer_token = "<你的Key>"
 "@
     Write-Utf8File -Path $target -Content $content
+}
+
+function Get-ProfileHomeDir {
+    param(
+        [string]$CodexHome,
+        [string]$Name
+    )
+
+    return Join-Path (Join-Path $CodexHome 'profiles') $Name
+}
+
+function Sync-ProfileConfig {
+    param(
+        [string]$SourcePath,
+        [string]$DestPath,
+        [string]$BasePath
+    )
+
+    $splitSections = {
+        param([string]$Text)
+        $header = New-Object System.Collections.Generic.List[string]
+        $sections = New-Object System.Collections.Generic.List[object]
+        $curName = $null
+        $curLines = New-Object System.Collections.Generic.List[string]
+        foreach ($line in ($Text -split "`r?`n")) {
+            if ($line -match '^\s*\[([^\]]+)\]\s*(?:#.*)?$') {
+                if ($null -eq $curName) {
+                    $header = $curLines
+                } else {
+                    $sections.Add([pscustomobject]@{ Name = $curName.Trim(); Lines = $curLines })
+                }
+                $curName = $Matches[1]
+                $curLines = New-Object System.Collections.Generic.List[string]
+                $curLines.Add($line)
+            } else {
+                $curLines.Add($line)
+            }
+        }
+        if ($null -eq $curName) {
+            $header = $curLines
+        } else {
+            $sections.Add([pscustomobject]@{ Name = $curName.Trim(); Lines = $curLines })
+        }
+        return [pscustomobject]@{ Header = $header; Sections = $sections }
+    }
+
+    $srcParsed = & $splitSections (Get-Content -LiteralPath $SourcePath -Raw -Encoding UTF8)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($sec in $srcParsed.Sections) { [void]$seen.Add($sec.Name) }
+
+    $preserved = New-Object System.Collections.Generic.List[object]
+    foreach ($cand in @($DestPath, $BasePath)) {
+        if ([string]::IsNullOrWhiteSpace($cand) -or -not (Test-Path -LiteralPath $cand -PathType Leaf)) {
+            continue
+        }
+        try {
+            $parsed = & $splitSections (Get-Content -LiteralPath $cand -Raw -Encoding UTF8)
+        } catch {
+            continue
+        }
+        foreach ($sec in $parsed.Sections) {
+            $isPreservable = ($sec.Name -eq 'projects' -or $sec.Name.StartsWith('projects.') -or $sec.Name -eq 'tui' -or $sec.Name.StartsWith('tui.'))
+            if ($isPreservable -and -not $seen.Contains($sec.Name)) {
+                [void]$seen.Add($sec.Name)
+                $preserved.Add($sec)
+            }
+        }
+    }
+
+    $outLines = New-Object System.Collections.Generic.List[string]
+    foreach ($l in $srcParsed.Header) { $outLines.Add($l) }
+    foreach ($sec in $srcParsed.Sections) {
+        foreach ($l in $sec.Lines) { $outLines.Add($l) }
+    }
+    foreach ($sec in $preserved) {
+        if ($outLines.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($outLines[$outLines.Count - 1])) {
+            $outLines.Add('')
+        }
+        foreach ($l in $sec.Lines) { $outLines.Add($l) }
+    }
+    Write-Utf8File -Path $DestPath -Content (($outLines -join "`r`n").TrimEnd() + "`r`n")
+}
+
+function Link-SharedAsset {
+    param(
+        [string]$SourcePath,
+        [string]$DestPath
+    )
+
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        return
+    }
+    $isDir = Test-Path -LiteralPath $SourcePath -PathType Container
+    if (Test-Path -LiteralPath $DestPath) {
+        $item = Get-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and $item.Attributes.HasFlag([System.IO.FileAttributes]::ReparsePoint)) {
+            return
+        }
+        if ($isDir -and (Get-ChildItem -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0) {
+            Remove-Item -LiteralPath $DestPath -Force -ErrorAction SilentlyContinue
+        } else {
+            return
+        }
+    }
+    try {
+        if ($isDir) {
+            New-Item -ItemType Junction -Path $DestPath -Target $SourcePath | Out-Null
+        } else {
+            New-Item -ItemType HardLink -Path $DestPath -Target $SourcePath | Out-Null
+        }
+    } catch {
+        if (-not $isDir) {
+            Copy-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+        }
+    }
+}
+
+function Initialize-ProfileHome {
+    param(
+        [string]$CodexHome,
+        [string]$Name
+    )
+
+    $profilePath = Join-Path $CodexHome "$Name.config.toml"
+    if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+        throw "不存在 profile：$Name"
+    }
+    $pHome = Get-ProfileHomeDir -CodexHome $CodexHome -Name $Name
+    New-Item -ItemType Directory -Force -Path $pHome | Out-Null
+
+    Sync-ProfileConfig -SourcePath $profilePath -DestPath (Join-Path $pHome 'config.toml') -BasePath (Join-Path $CodexHome 'config.toml')
+
+    $catalog = Get-TomlValue -Path $profilePath -Key 'model_catalog_json'
+    if ([string]::IsNullOrWhiteSpace($catalog)) { $catalog = "$Name-models.json" }
+    $catSrc = Join-Path $CodexHome $catalog
+    $catDst = Join-Path $pHome $catalog
+    if (Test-Path -LiteralPath $catSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $catSrc -Destination $catDst -Force
+    }
+
+    foreach ($asset in @('auth.json', 'AGENTS.md', 'models_cache.json', 'skills', 'rules', 'plugins', 'vendor_imports')) {
+        Link-SharedAsset -SourcePath (Join-Path $CodexHome $asset) -DestPath (Join-Path $pHome $asset)
+    }
+    return $pHome
 }
 
 function Get-ProfileList {
@@ -180,12 +327,19 @@ function Get-ProfileListJson {
         $catalog = Get-TomlValue -Path $profilePath -Key 'model_catalog_json'
         $key = Get-TomlValue -Path $profilePath -Key 'experimental_bearer_token'
         $keyOk = -not [string]::IsNullOrWhiteSpace($key) -and -not (Test-PlaceholderKey -Key $key)
+        $pHome = Get-ProfileHomeDir -CodexHome $codexHome -Name $name
+        $sDir = Join-Path $pHome 'sessions'
+        $sCount = if (Test-Path -LiteralPath $sDir -PathType Container) {
+            @(Get-ChildItem -LiteralPath $sDir -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue).Count
+        } else { 0 }
         $rows += [pscustomobject]@{
             name = $name
             model = $(if ($null -eq $model) { '' } else { $model })
             base_url = $(if ($null -eq $baseUrl) { '' } else { $baseUrl })
             catalog = $(if ($null -eq $catalog) { '' } else { $catalog })
             key_ok = $keyOk
+            home = $pHome
+            sessions = $sCount
         }
     }
     $rows | ConvertTo-Json -Depth 3
@@ -256,7 +410,7 @@ function Test-ValidName {
 function Test-ReservedName {
     param([string]$Name)
 
-    if ($Name -in @('list', 'create', 'edit', 'delete', 'remove', 'rm', 'sync-models', 'sessions', 'model', 'doctor', 'stats', 'official', 'default', 'reset', 'restore', 'help', 'version', 'completion', '__complete')) {
+    if ($Name -in @('list', 'create', 'edit', 'delete', 'remove', 'rm', 'sync-models', 'sessions', 'model', 'doctor', 'stats', 'test', 'vscode', 'official', 'default', 'reset', 'restore', 'help', 'version', 'completion', '__complete')) {
         throw "'$Name' 是保留命令名，请换一个 profile 名称。"
     }
 }
@@ -602,10 +756,35 @@ function Edit-Profile {
     }
 }
 
+function Sync-AllModels {
+    $codexHome = Get-CodexHome
+    $profiles = @(Get-ProfileList -CodexHome $codexHome)
+    if ($profiles.Count -eq 0) {
+        throw '没有任何 profile；先运行：codex-switcher create <名称>'
+    }
+    $ok = 0
+    $fail = 0
+    foreach ($p in $profiles) {
+        Write-Output "==== 同步 profile：$p ===="
+        try {
+            Sync-Models -Name $p
+            $ok++
+        } catch {
+            Write-Output "错误：$($_.Exception.Message)"
+            $fail++
+        }
+    }
+    Write-Output "批量同步完成：成功 $ok 个，失败 $fail 个。"
+    if ($fail -gt 0) {
+        $global:SwitcherExitCode = 1
+    }
+}
+
 function Remove-Profile {
     param(
         [string]$Name,
-        [switch]$Yes
+        [switch]$Yes,
+        [switch]$Purge
     )
 
     $codexHome = Get-CodexHome
@@ -613,15 +792,35 @@ function Remove-Profile {
     if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
         throw "不存在 profile：$Name"
     }
+    $pHome = Get-ProfileHomeDir -CodexHome $codexHome -Name $Name
     if (-not $Yes) {
-        $answer = Read-Host "确定删除 profile '$Name'？只删除该 profile，不影响默认配置和 auth.json。[y/N] "
+        $prompt = if ($Purge) {
+            "确定彻底删除 profile '$Name' 及其独立会话目录与模型目录？[y/N] "
+        } else {
+            "确定删除 profile '$Name'？只删除配置文件，保留独立会话目录与 auth.json。[y/N] "
+        }
+        $answer = Read-Host $prompt
         if ($answer -notmatch '^(y|yes)$') {
             Write-Output '已取消。'
             return
         }
     }
     Remove-Item -LiteralPath $target -Force
-    Write-Output "已删除 profile：$Name"
+    if ($Purge) {
+        foreach ($f in @("$Name-models.json", "$Name-models.json.bak")) {
+            $fp = Join-Path $codexHome $f
+            if (Test-Path -LiteralPath $fp -PathType Leaf) { Remove-Item -LiteralPath $fp -Force }
+        }
+        if (Test-Path -LiteralPath $pHome -PathType Container) {
+            Remove-Item -LiteralPath $pHome -Recurse -Force
+        }
+        Write-Output "已彻底删除 profile：$Name（含独立会话目录与模型目录）"
+    } else {
+        Write-Output "已删除 profile：$Name"
+        if (Test-Path -LiteralPath $pHome -PathType Container) {
+            Write-Output "提示：该 profile 的独立会话目录已保留在 $pHome；如需一并清理可加 --purge。"
+        }
+    }
 }
 
 function Get-SessionTopic {
@@ -658,39 +857,66 @@ function Get-SessionTopic {
     return ''
 }
 
-function Get-SessionFile {
+function Get-SessionRoots {
+    $codexHome = Get-CodexHome
+    $roots = @()
+    $roots += [pscustomobject]@{ Profile = 'official'; Path = (Join-Path $codexHome 'sessions') }
+    $profilesDir = Join-Path $codexHome 'profiles'
+    if (Test-Path -LiteralPath $profilesDir -PathType Container) {
+        foreach ($d in (Get-ChildItem -LiteralPath $profilesDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $sdir = Join-Path $d.FullName 'sessions'
+            if (Test-Path -LiteralPath $sdir -PathType Container) {
+                $roots += [pscustomobject]@{ Profile = $d.Name; Path = $sdir }
+            }
+        }
+    }
+    $legacyDir = Join-Path $codexHome 'codex-switcher-vscode'
+    if (Test-Path -LiteralPath $legacyDir -PathType Container) {
+        foreach ($d in (Get-ChildItem -LiteralPath $legacyDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $sdir = Join-Path $d.FullName 'sessions'
+            if (Test-Path -LiteralPath $sdir -PathType Container) {
+                $roots += [pscustomobject]@{ Profile = "vscode:$($d.Name)"; Path = $sdir }
+            }
+        }
+    }
+    return $roots
+}
+
+function Get-SessionRecord {
     param([string]$SessionId)
 
     if ([string]::IsNullOrWhiteSpace($SessionId)) {
         return $null
     }
-    $codexHome = Get-CodexHome
-    $sessionsDir = Join-Path $codexHome 'sessions'
-    if (-not (Test-Path -LiteralPath $sessionsDir -PathType Container)) {
-        return $null
-    }
-    foreach ($p in Get-ChildItem -LiteralPath $sessionsDir -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
-        if ($p.Name -like "*-$SessionId.jsonl") {
-            return $p.FullName
+    foreach ($root in (Get-SessionRoots)) {
+        if (-not (Test-Path -LiteralPath $root.Path -PathType Container)) {
+            continue
         }
-        foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
-            if ([string]::IsNullOrWhiteSpace($line)) {
-                continue
+        foreach ($p in Get-ChildItem -LiteralPath $root.Path -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
+            if ($p.Name -like "*-$SessionId.jsonl") {
+                return [pscustomobject]@{ Profile = $root.Profile; Root = $root.Path; Path = $p.FullName }
             }
-            try {
-                $obj = $line | ConvertFrom-Json
-            } catch {
-                continue
-            }
-            if ($null -ne $obj -and $obj.type -eq 'session_meta' -and $null -ne $obj.payload) {
-                if ($obj.payload.session_id -eq $SessionId -or $obj.payload.id -eq $SessionId) {
-                    return $p.FullName
+            foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                try { $obj = $line | ConvertFrom-Json } catch { continue }
+                if ($null -ne $obj -and $obj.type -eq 'session_meta' -and $null -ne $obj.payload) {
+                    if ($obj.payload.session_id -eq $SessionId -or $obj.payload.id -eq $SessionId) {
+                        return [pscustomobject]@{ Profile = $root.Profile; Root = $root.Path; Path = $p.FullName }
+                    }
+                    break
                 }
-                break
             }
         }
     }
     return $null
+}
+
+function Get-SessionFile {
+    param([string]$SessionId)
+
+    $rec = Get-SessionRecord -SessionId $SessionId
+    if ($null -eq $rec) { return $null }
+    return $rec.Path
 }
 
 function Format-LocalSessionTime {
@@ -726,172 +952,307 @@ function Format-LocalSessionDate {
 }
 
 function Invoke-Sessions {
+    param([string]$ProfileFilter = '')
+
     $codexHome = Get-CodexHome
-    $sessionsDir = Join-Path $codexHome 'sessions'
-    if (-not (Test-Path -LiteralPath $sessionsDir -PathType Container)) {
-        Write-Output "没有找到会话：$sessionsDir 不存在或为空"
-        return
-    }
-
     $rows = @()
-    foreach ($p in Get-ChildItem -LiteralPath $sessionsDir -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
-        $ts = $null
-        $sid = $null
-        $cwd = $null
-        $provider = $null
-        $topic = $null
-
-        $nameFile = "$($p.FullName).name"
-        if (Test-Path -LiteralPath $nameFile -PathType Leaf) {
-            $topic = Get-Content -LiteralPath $nameFile -Encoding UTF8 -TotalCount 1 -ErrorAction SilentlyContinue
-            if ($null -ne $topic) {
-                $topic = $topic.Trim()
-            }
-            if ([string]::IsNullOrWhiteSpace($topic)) {
-                $topic = $null
-            }
+    foreach ($root in (Get-SessionRoots)) {
+        if (-not [string]::IsNullOrWhiteSpace($ProfileFilter) -and $root.Profile -ne $ProfileFilter) {
+            continue
         }
+        if (-not (Test-Path -LiteralPath $root.Path -PathType Container)) {
+            continue
+        }
+        foreach ($p in Get-ChildItem -LiteralPath $root.Path -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
+            $ts = $null
+            $sid = $null
+            $cwd = $null
+            $provider = $null
+            $topic = $null
 
-        foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
-            if ([string]::IsNullOrWhiteSpace($line)) {
-                continue
+            $nameFile = "$($p.FullName).name"
+            if (Test-Path -LiteralPath $nameFile -PathType Leaf) {
+                $topic = Get-Content -LiteralPath $nameFile -Encoding UTF8 -TotalCount 1 -ErrorAction SilentlyContinue
+                if ($null -ne $topic) { $topic = $topic.Trim() }
+                if ([string]::IsNullOrWhiteSpace($topic)) { $topic = $null }
             }
-            try {
-                $obj = $line | ConvertFrom-Json
-            } catch {
-                continue
-            }
-            if ($null -eq $obj) {
-                continue
-            }
-            if ($obj.type -eq 'session_meta') {
-                if ($null -eq $obj.payload) {
-                    continue
-                }
-                $pl = $obj.payload
-                if ([string]::IsNullOrWhiteSpace($sid)) {
-                    $sid = $pl.session_id
+
+            foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                try { $obj = $line | ConvertFrom-Json } catch { continue }
+                if ($null -eq $obj) { continue }
+                if ($obj.type -eq 'session_meta') {
+                    if ($null -eq $obj.payload) { continue }
+                    $pl = $obj.payload
                     if ([string]::IsNullOrWhiteSpace($sid)) {
-                        $sid = $pl.id
+                        $sid = $pl.session_id
+                        if ([string]::IsNullOrWhiteSpace($sid)) { $sid = $pl.id }
                     }
+                    if ([string]::IsNullOrWhiteSpace($cwd)) { $cwd = $pl.cwd }
+                    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = $pl.model_provider }
+                    if ([string]::IsNullOrWhiteSpace($ts)) { $ts = $pl.timestamp }
                 }
-                if ([string]::IsNullOrWhiteSpace($cwd)) {
-                    $cwd = $pl.cwd
+                elseif ($null -eq $topic -and $obj.type -eq 'event_msg' -and $null -ne $obj.payload -and $obj.payload.type -eq 'user_message' -and -not [string]::IsNullOrWhiteSpace($obj.payload.message)) {
+                    $topic = ($obj.payload.message -replace '\s+', ' ').Trim()
+                    if ($topic.Length -gt 60) { $topic = $topic.Substring(0, 57) + '...' }
                 }
-                if ([string]::IsNullOrWhiteSpace($provider)) {
-                    $provider = $pl.model_provider
-                }
-                if ([string]::IsNullOrWhiteSpace($ts)) {
-                    $ts = $pl.timestamp
-                }
-            }
-            elseif ($null -eq $topic -and $obj.type -eq 'event_msg' -and $null -ne $obj.payload -and $obj.payload.type -eq 'user_message' -and -not [string]::IsNullOrWhiteSpace($obj.payload.message)) {
-                $topic = ($obj.payload.message -replace '\s+', ' ').Trim()
-                if ($topic.Length -gt 60) {
-                    $topic = $topic.Substring(0, 57) + '...'
+                if (-not [string]::IsNullOrWhiteSpace($sid) -and -not [string]::IsNullOrWhiteSpace($ts) -and $null -ne $topic) {
+                    break
                 }
             }
-            if (-not [string]::IsNullOrWhiteSpace($sid) -and -not [string]::IsNullOrWhiteSpace($ts) -and $null -ne $topic) {
-                break
-            }
-        }
 
-        if ([string]::IsNullOrWhiteSpace($sid)) {
-            $sid = $p.Name
-        }
-        if ($null -eq $topic) {
-            $topic = ''
-        }
-        $folderDate = ''
-        $m = [regex]::Match($p.FullName, '(\\|/)sessions(\\|/)(\d{4})(\\|/)(\d{2})(\\|/)(\d{2})(\\|/)')
-        if ($m.Success) {
-            $folderDate = "$($m.Groups[3].Value)-$($m.Groups[5].Value)-$($m.Groups[7].Value)"
-        }
-        try {
-            $size = (Get-Item -LiteralPath $p.FullName -ErrorAction Stop).Length
-        } catch {
-            $size = 0
-        }
-        $sortTs = $ts
-        if ([string]::IsNullOrWhiteSpace($sortTs)) {
-            $sortTs = $folderDate
-        }
-        $rows += [pscustomobject]@{
-            SortTs = $sortTs
-            Ts = $ts
-            Sid = $sid
-            Provider = $provider
-            Cwd = $cwd
-            Size = $size
-            Topic = $topic
+            if ([string]::IsNullOrWhiteSpace($sid)) { $sid = $p.Name }
+            if ($null -eq $topic) { $topic = '' }
+            $folderDate = ''
+            $m = [regex]::Match($p.FullName, '(\\|/)sessions(\\|/)(\d{4})(\\|/)(\d{2})(\\|/)(\d{2})(\\|/)')
+            if ($m.Success) { $folderDate = "$($m.Groups[3].Value)-$($m.Groups[5].Value)-$($m.Groups[7].Value)" }
+            $size = try { (Get-Item -LiteralPath $p.FullName -ErrorAction Stop).Length } catch { 0 }
+            $sortTs = if ([string]::IsNullOrWhiteSpace($ts)) { $folderDate } else { $ts }
+            $rows += [pscustomobject]@{
+                Profile = $root.Profile
+                SortTs = $sortTs
+                Ts = $ts
+                Sid = $sid
+                Provider = $provider
+                Cwd = $cwd
+                Size = $size
+                Topic = $topic
+            }
         }
     }
 
     if ($rows.Count -eq 0) {
-        Write-Output "没有找到会话：$sessionsDir 不存在或为空"
+        if (-not [string]::IsNullOrWhiteSpace($ProfileFilter)) {
+            Write-Output "没有找到 profile '$ProfileFilter' 的会话。"
+        } else {
+            Write-Output "没有找到会话：$(Join-Path $codexHome 'sessions') 不存在或为空"
+        }
         return
     }
 
     $rows = $rows | Sort-Object { $_.SortTs }
-    Write-Output ('{0,-17} {1,-36} {2,-16} {3,8}  {4,-24} {5}' -f '时间', '会话 ID', 'Provider', '大小', '目录', '主题')
+    Write-Output ('{0,-17} {1,-14} {2,-36} {3,-14} {4,8}  {5,-22} {6}' -f '时间', 'Profile', '会话 ID', 'Provider', '大小', '目录', '主题')
     foreach ($r in $rows) {
-        Write-Output ('{0,-17} {1,-36} {2,-16} {3,6}KB  {4,-24} {5}' -f (Format-LocalSessionTime $r.Ts), $r.Sid, $r.Provider, [int]($r.Size / 1024), $r.Cwd, $r.Topic)
+        Write-Output ('{0,-17} {1,-14} {2,-36} {3,-14} {4,6}KB  {5,-22} {6}' -f (Format-LocalSessionTime $r.Ts), $r.Profile, $r.Sid, $r.Provider, [int]($r.Size / 1024), $r.Cwd, $r.Topic)
     }
 }
 
 function Invoke-Stats {
     $codexHome = Get-CodexHome
-    $sessionsDir = Join-Path $codexHome 'sessions'
-    if (-not (Test-Path -LiteralPath $sessionsDir -PathType Container)) {
-        Write-Output "没有找到会话：$sessionsDir 不存在或为空"
-        return
-    }
     $rows = @()
-    foreach ($p in Get-ChildItem -LiteralPath $sessionsDir -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
-        $provider = ''
-        $ts = ''
-        foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
-            if ([string]::IsNullOrWhiteSpace($line)) {
-                continue
-            }
-            try {
-                $obj = $line | ConvertFrom-Json
-            } catch {
-                continue
-            }
-            if ($null -ne $obj -and $obj.type -eq 'session_meta' -and $null -ne $obj.payload) {
-                if ([string]::IsNullOrWhiteSpace($provider)) {
-                    $provider = $obj.payload.model_provider
+    foreach ($root in (Get-SessionRoots)) {
+        if (-not (Test-Path -LiteralPath $root.Path -PathType Container)) { continue }
+        foreach ($p in Get-ChildItem -LiteralPath $root.Path -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
+            $provider = ''
+            $ts = ''
+            foreach ($line in [System.IO.File]::ReadLines($p.FullName)) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                try { $obj = $line | ConvertFrom-Json } catch { continue }
+                if ($null -ne $obj -and $obj.type -eq 'session_meta' -and $null -ne $obj.payload) {
+                    if ([string]::IsNullOrWhiteSpace($provider)) { $provider = $obj.payload.model_provider }
+                    if ([string]::IsNullOrWhiteSpace($ts)) { $ts = $obj.payload.timestamp }
+                    break
                 }
-                if ([string]::IsNullOrWhiteSpace($ts)) {
-                    $ts = $obj.payload.timestamp
-                }
-                break
             }
+            if ([string]::IsNullOrWhiteSpace($provider)) { $provider = '未知' }
+            $size = try { (Get-Item -LiteralPath $p.FullName -ErrorAction Stop).Length } catch { 0 }
+            $rows += [pscustomobject]@{ Profile = $root.Profile; Provider = $provider; Ts = $ts; Size = $size }
         }
-        if ([string]::IsNullOrWhiteSpace($provider)) {
-            $provider = '未知'
-        }
-        $size = try { (Get-Item -LiteralPath $p.FullName -ErrorAction Stop).Length } catch { 0 }
-        $rows += [pscustomobject]@{ Provider = $provider; Ts = $ts; Size = $size }
     }
     if ($rows.Count -eq 0) {
-        Write-Output "没有找到会话：$sessionsDir 不存在或为空"
+        Write-Output "没有找到会话：$(Join-Path $codexHome 'sessions') 不存在或为空"
         return
     }
     $totalSize = ($rows | Measure-Object -Property Size -Sum).Sum
     Write-Output ("会话统计：{0} 个会话，{1:N1} MB" -f $rows.Count, ($totalSize / 1MB))
-    Write-Output '按 Provider：'
-    $rows | Group-Object Provider | Sort-Object { $_.Count } -Descending | ForEach-Object {
-        $sorted = @($_.Group | Sort-Object Ts)
-        $first = $sorted | Select-Object -First 1
-        $last = $sorted | Select-Object -Last 1
-        $firstD = Format-LocalSessionDate $first.Ts
-        $lastD = Format-LocalSessionDate $last.Ts
-        $span = if ($firstD) { "$firstD ~ $lastD" } else { '' }
-        $sum = ($_.Group | Measure-Object -Property Size -Sum).Sum
-        Write-Output ("  {0,-16} {1,3} 个会话 {2,8:N1} MB  {3}" -f $_.Name, $_.Count, ($sum / 1MB), $span)
+    foreach ($pair in @(@('按 Profile：', 'Profile'), @('按 Provider：', 'Provider'))) {
+        Write-Output $pair[0]
+        $prop = $pair[1]
+        $rows | Group-Object $prop | Sort-Object { $_.Count } -Descending | ForEach-Object {
+            $sorted = @($_.Group | Sort-Object Ts)
+            $first = $sorted | Select-Object -First 1
+            $last = $sorted | Select-Object -Last 1
+            $firstD = Format-LocalSessionDate $first.Ts
+            $lastD = Format-LocalSessionDate $last.Ts
+            $span = if ($firstD) { "$firstD ~ $lastD" } else { '' }
+            $sum = ($_.Group | Measure-Object -Property Size -Sum).Sum
+            Write-Output ("  {0,-16} {1,3} 个会话 {2,8:N1} MB  {3}" -f $_.Name, $_.Count, ($sum / 1MB), $span)
+        }
     }
+}
+
+function Transfer-Session {
+    param(
+        [string]$Mode,
+        [string]$SessionId,
+        [string]$TargetProfile
+    )
+
+    if ([string]::IsNullOrWhiteSpace($SessionId) -or [string]::IsNullOrWhiteSpace($TargetProfile)) {
+        throw "用法：codex-switcher sessions $Mode <会话ID> <目标profile>"
+    }
+    Test-ValidName -Name $TargetProfile
+    $codexHome = Get-CodexHome
+    $rec = Get-SessionRecord -SessionId $SessionId
+    if ($null -eq $rec) {
+        throw "未找到会话：$SessionId"
+    }
+    $builtIn = $TargetProfile -in @('official', 'default', 'reset', 'restore')
+    if ($builtIn) {
+        $dstProf = 'official'
+        $dstRoot = Join-Path $codexHome 'sessions'
+        $targetProvider = 'openai'
+    } else {
+        Test-ReservedName -Name $TargetProfile
+        $destFile = Join-Path $codexHome "$TargetProfile.config.toml"
+        if (-not (Test-Path -LiteralPath $destFile -PathType Leaf)) {
+            throw "不存在目标 profile：$TargetProfile"
+        }
+        $dstHome = Initialize-ProfileHome -CodexHome $codexHome -Name $TargetProfile
+        $dstProf = $TargetProfile
+        $dstRoot = Join-Path $dstHome 'sessions'
+        $targetProvider = Get-TomlValue -Path $destFile -Key 'model_provider'
+        if ([string]::IsNullOrWhiteSpace($targetProvider)) { $targetProvider = $TargetProfile }
+    }
+    if ($rec.Profile -eq $dstProf) {
+        throw "会话 $SessionId 已经在 $dstProf 中。"
+    }
+
+    $rel = $rec.Path.Substring($rec.Root.Length).TrimStart('\', '/')
+    $dstPath = Join-Path $dstRoot $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dstPath) | Out-Null
+
+    $lines = Get-Content -LiteralPath $rec.Path -Encoding UTF8
+    $rewritten = $false
+    $out = foreach ($line in $lines) {
+        if (-not $rewritten -and -not [string]::IsNullOrWhiteSpace($line)) {
+            try {
+                $obj = $line | ConvertFrom-Json
+                if ($null -ne $obj -and $obj.type -eq 'session_meta' -and $null -ne $obj.payload) {
+                    $obj.payload.model_provider = $targetProvider
+                    $rewritten = $true
+                    $obj | ConvertTo-Json -Depth 12 -Compress
+                    continue
+                }
+            } catch { }
+        }
+        $line
+    }
+    Write-Utf8File -Path $dstPath -Content (($out -join "`n") + "`n")
+    if (Test-Path -LiteralPath "$($rec.Path).name" -PathType Leaf) {
+        Copy-Item -LiteralPath "$($rec.Path).name" -Destination "$dstPath.name" -Force
+    }
+    if ($Mode -eq 'move') {
+        Remove-Item -LiteralPath $rec.Path -Force
+        if (Test-Path -LiteralPath "$($rec.Path).name" -PathType Leaf) {
+            Remove-Item -LiteralPath "$($rec.Path).name" -Force
+        }
+        $verb = '移动'
+    } else {
+        $verb = '复制'
+    }
+    Write-Output "已将会话 $SessionId 从 $($rec.Profile) ${verb}到 $dstProf（model_provider=$targetProvider）。"
+    Write-Output "恢复方式：codex-switcher $dstProf resume $SessionId"
+}
+
+function Invoke-TestProfiles {
+    param([string[]]$TestArgs)
+
+    $allModels = $false
+    $only = ''
+    foreach ($a in $TestArgs) {
+        if ($a -eq '--all-models') {
+            $allModels = $true
+        } elseif ($a.StartsWith('-')) {
+            throw "test 不支持参数：$a（用法：codex-switcher test [profile] [--all-models]）"
+        } else {
+            if (-not [string]::IsNullOrWhiteSpace($only)) { throw 'test 最多指定一个 profile 名称。' }
+            $only = $a
+        }
+    }
+    $codexHome = Get-CodexHome
+    if (-not [string]::IsNullOrWhiteSpace($only)) {
+        Test-ValidName -Name $only
+        Test-ReservedName -Name $only
+        if (-not (Test-Path -LiteralPath (Join-Path $codexHome "$only.config.toml") -PathType Leaf)) {
+            throw "不存在 profile：$only"
+        }
+        $targets = @($only)
+    } else {
+        $targets = @(Get-ProfileList -CodexHome $codexHome)
+        if ($targets.Count -eq 0) { throw '没有任何 profile；先运行：codex-switcher create <名称>' }
+    }
+
+    $failures = 0
+    foreach ($name in $targets) {
+        $pPath = Join-Path $codexHome "$name.config.toml"
+        $baseUrl = Get-TomlValue -Path $pPath -Key 'base_url'
+        $model = Get-TomlValue -Path $pPath -Key 'model'
+        $key = Get-TomlValue -Path $pPath -Key 'experimental_bearer_token'
+        if (Test-PlaceholderKey -Key $key) {
+            $envKey = Get-TomlValue -Path $pPath -Key 'env_key'
+            if (-not [string]::IsNullOrWhiteSpace($envKey)) {
+                $key = [Environment]::GetEnvironmentVariable($envKey)
+            }
+        }
+        Write-Output "==== profile：$name ===="
+        if ([string]::IsNullOrWhiteSpace($baseUrl) -or (Test-PlaceholderKey -Key $key)) {
+            Write-Output '  [跳过] 缺少有效 base_url 或 API Key'
+            $failures++
+            continue
+        }
+        $baseUrl = $baseUrl.TrimEnd('/')
+        $headers = @{ Authorization = "Bearer $key"; Accept = 'application/json' }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            $resp = Invoke-RestMethod -Uri "$baseUrl/models" -Headers $headers -TimeoutSec 20 -ErrorAction Stop
+            $sw.Stop()
+            $cnt = if ($null -ne $resp.data) { @($resp.data).Count } else { 0 }
+            Write-Output ("  [OK] GET /models ({0}ms, {1} 个模型)" -f $sw.ElapsedMilliseconds, $cnt)
+        } catch {
+            $sw.Stop()
+            Write-Output ("  [警告] GET /models ({0}ms) -> {1}" -f $sw.ElapsedMilliseconds, $_.Exception.Message)
+        }
+
+        $modelsToTest = @()
+        if (-not [string]::IsNullOrWhiteSpace($model)) { $modelsToTest += $model }
+        if ($allModels) {
+            try {
+                foreach ($m in (Get-ProfileModels -Name $name)) {
+                    if ($modelsToTest -notcontains $m) { $modelsToTest += $m }
+                }
+            } catch { }
+        }
+        if ($modelsToTest.Count -eq 0) {
+            Write-Output '  [警告] 未配置默认 model'
+            $failures++
+            continue
+        }
+        $isFirst = $true
+        foreach ($m in $modelsToTest) {
+            $body = @{ model = $m; input = 'Reply OK only.'; max_output_tokens = 16 } | ConvertTo-Json -Compress
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            try {
+                $null = Invoke-RestMethod -Uri "$baseUrl/responses" -Method Post -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 20 -ErrorAction Stop
+                $sw.Stop()
+                if ($isFirst) {
+                    Write-Output ("  [OK] POST /responses 默认模型 {0} ({1}ms)" -f $m, $sw.ElapsedMilliseconds)
+                } else {
+                    Write-Output ("    [OK] {0,-26} ({1}ms)" -f $m, $sw.ElapsedMilliseconds)
+                }
+            } catch {
+                $sw.Stop()
+                if ($isFirst) {
+                    Write-Output ("  [FAIL] POST /responses 默认模型 {0} ({1}ms): {2}" -f $m, $sw.ElapsedMilliseconds, $_.Exception.Message)
+                    $failures++
+                } else {
+                    Write-Output ("    [FAIL] {0,-26} ({1}ms): {2}" -f $m, $sw.ElapsedMilliseconds, $_.Exception.Message)
+                }
+            }
+            $isFirst = $false
+        }
+    }
+    if ($failures -gt 0) { $global:SwitcherExitCode = 1 }
 }
 
 function Remove-Session {
@@ -952,22 +1313,18 @@ function Rename-Session {
 }
 
 function Get-SessionCompletions {
-    $codexHome = Get-CodexHome
-    $sessionsDir = Join-Path $codexHome 'sessions'
-    if (-not (Test-Path -LiteralPath $sessionsDir -PathType Container)) {
-        return
-    }
     $rows = @()
-    foreach ($p in Get-ChildItem -LiteralPath $sessionsDir -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($p.Name)
-        $m = [regex]::Match($stem, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
-        $sid = if ($m.Success) { $m.Value } else { $stem.Substring($stem.LastIndexOf('-') + 1) }
-        $topic = Get-SessionTopic -SessionPath $p.FullName
-        if ($null -eq $topic) {
-            $topic = ''
+    foreach ($root in (Get-SessionRoots)) {
+        if (-not (Test-Path -LiteralPath $root.Path -PathType Container)) { continue }
+        foreach ($p in Get-ChildItem -LiteralPath $root.Path -Recurse -Filter '*.jsonl' -File -ErrorAction SilentlyContinue) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($p.Name)
+            $m = [regex]::Match($stem, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+            $sid = if ($m.Success) { $m.Value } else { $stem.Substring($stem.LastIndexOf('-') + 1) }
+            $topic = Get-SessionTopic -SessionPath $p.FullName
+            if ($null -eq $topic) { $topic = '' }
+            $desc = ("[$($root.Profile)] $topic" -replace "`t", ' ').Trim()
+            $rows += [pscustomobject]@{ Sid = $sid; Topic = $desc }
         }
-        $topic = $topic -replace "`t", ' '
-        $rows += [pscustomobject]@{ Sid = $sid; Topic = $topic }
     }
     foreach ($r in ($rows | Sort-Object { $_.Sid })) {
         Write-Output ("{0}`t{1}" -f $r.Sid, $r.Topic)
@@ -978,7 +1335,7 @@ function Get-CompletionCandidates {
     param([string[]]$Words)
 
     if ($Words.Count -le 1) {
-        Write-Output @('list', 'create', 'edit', 'delete', 'remove', 'rm', 'sync-models', 'sessions', 'model', 'doctor', 'stats', 'vscode', 'official', 'default', 'reset', 'restore', 'help', 'version', 'completion', '-h', '--help', '-V', '--version')
+        Write-Output @('list', 'create', 'edit', 'delete', 'remove', 'rm', 'sync-models', 'sessions', 'model', 'doctor', 'stats', 'test', 'vscode', 'official', 'default', 'reset', 'restore', 'help', 'version', 'completion', '-h', '--help', '-V', '--version')
         Get-ProfileList -CodexHome (Get-CodexHome)
         return
     }
@@ -994,7 +1351,13 @@ function Get-CompletionCandidates {
         'version' { return }
         '__complete' { return }
         'edit' { if ($Words.Count -eq 2) { Get-ProfileList -CodexHome (Get-CodexHome) }; return }
-        'sync-models' { if ($Words.Count -eq 2) { Get-ProfileList -CodexHome (Get-CodexHome) }; return }
+        'sync-models' {
+            if ($Words.Count -eq 2) {
+                Write-Output '--all'
+                Get-ProfileList -CodexHome (Get-CodexHome)
+            }
+            return
+        }
         'model' {
             if ($Words.Count -eq 2) {
                 Get-ProfileList -CodexHome (Get-CodexHome)
@@ -1009,30 +1372,41 @@ function Get-CompletionCandidates {
             }
             return
         }
+        'test' {
+            if ($Words.Count -eq 2) {
+                Write-Output '--all-models'
+                Get-ProfileList -CodexHome (Get-CodexHome)
+            } elseif ($Words.Count -eq 3) {
+                Write-Output '--all-models'
+            }
+            return
+        }
         'vscode' {
             if ($Words.Count -eq 2) {
+                Write-Output 'official'
                 Get-ProfileList -CodexHome (Get-CodexHome)
             } elseif ($Words.Count -eq 3) {
                 Write-Output '--isolated'
             }
             return
         }
-        'delete' {
-            if ($Words.Count -eq 2) {
-                Write-Output '--yes'
-                Get-ProfileList -CodexHome (Get-CodexHome)
-            } elseif ($Words.Count -eq 3) {
-                Write-Output '--yes'
-            }
-            return
-        }
+        'delete' { Get-CompletionDeleteCandidates -Words $Words; return }
         'remove' { Get-CompletionDeleteCandidates -Words $Words; return }
         'rm' { Get-CompletionDeleteCandidates -Words $Words; return }
         'sessions' {
             if ($Words.Count -eq 2) {
-                Write-Output @('remove', 'rm', 'rename')
-            } elseif ($Words.Count -eq 3 -and ($Words[1] -ieq 'remove' -or $Words[1] -ieq 'rm' -or $Words[1] -ieq 'rename')) {
-                Get-SessionCompletions
+                Write-Output @('remove', 'rm', 'rename', 'copy', 'move', '--profile')
+            } elseif ($Words.Count -eq 3) {
+                $sub = $Words[1].ToLowerInvariant()
+                if ($sub -in @('remove', 'rm', 'rename', 'copy', 'move')) {
+                    Get-SessionCompletions
+                } elseif ($sub -in @('--profile', '-p')) {
+                    Write-Output 'official'
+                    Get-ProfileList -CodexHome (Get-CodexHome)
+                }
+            } elseif ($Words.Count -eq 4 -and $Words[1].ToLowerInvariant() -in @('copy', 'move')) {
+                Write-Output 'official'
+                Get-ProfileList -CodexHome (Get-CodexHome)
             }
             return
         }
@@ -1045,10 +1419,10 @@ function Get-CompletionDeleteCandidates {
     param([string[]]$Words)
 
     if ($Words.Count -eq 2) {
-        Write-Output '--yes'
+        Write-Output @('--yes', '--purge')
         Get-ProfileList -CodexHome (Get-CodexHome)
-    } elseif ($Words.Count -eq 3) {
-        Write-Output '--yes'
+    } elseif ($Words.Count -in @(3, 4)) {
+        Write-Output @('--yes', '--purge')
     }
 }
 
@@ -1194,24 +1568,7 @@ function Invoke-VsCode {
         $vscodeHome = $codexHome
     } else {
         Test-ReservedName -Name $name
-        $profilePath = Join-Path $codexHome "$name.config.toml"
-        if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
-            throw "不存在 profile：$name"
-        }
-        $vscodeHome = Join-Path $codexHome "codex-switcher-vscode\$name"
-        New-Item -ItemType Directory -Force -Path $vscodeHome | Out-Null
-        Copy-Item -LiteralPath $profilePath -Destination (Join-Path $vscodeHome 'config.toml') -Force
-
-        $authSource = Join-Path $codexHome 'auth.json'
-        $authTarget = Join-Path $vscodeHome 'auth.json'
-        if ((Test-Path -LiteralPath $authSource -PathType Leaf) -and -not (Test-Path -LiteralPath $authTarget)) {
-            try {
-                New-Item -ItemType HardLink -Path $authTarget -Target $authSource | Out-Null
-            } catch {
-                Copy-Item -LiteralPath $authSource -Destination $authTarget -Force
-                Write-Output "警告：无法创建硬链接，已复制 auth.json 到 $authTarget"
-            }
-        }
+        $vscodeHome = Initialize-ProfileHome -CodexHome $codexHome -Name $name
     }
 
     $vscodeBin = Find-VsCode
@@ -1258,6 +1615,16 @@ function Start-Profile {
         throw "不存在 profile：$Name"
     }
 
+    $sharedMode = ($env:CODEX_SWITCHER_SHARED_HOME -eq '1')
+    if ($RemainingArgs.Count -gt 0 -and $RemainingArgs[0] -eq '--shared') {
+        $sharedMode = $true
+        if ($RemainingArgs.Count -gt 1) {
+            $RemainingArgs = @($RemainingArgs[1..($RemainingArgs.Count - 1)])
+        } else {
+            $RemainingArgs = @()
+        }
+    }
+
     if ($env:CODEX_SWITCHER_NO_AUTO_SYNC -ne '1') {
         $catalogPath = Join-Path $codexHome "$Name-models.json"
         if (-not (Test-Path -LiteralPath $catalogPath -PathType Leaf)) {
@@ -1270,9 +1637,16 @@ function Start-Profile {
         }
     }
 
+    Clear-ProviderEnvironment
     Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
-    $env:CODEX_HOME = $codexHome
-    & $codexBin --profile $Name @RemainingArgs
+    if ($sharedMode) {
+        $env:CODEX_HOME = $codexHome
+        & $codexBin --profile $Name @RemainingArgs
+    } else {
+        $profileHome = Initialize-ProfileHome -CodexHome $codexHome -Name $Name
+        $env:CODEX_HOME = $profileHome
+        & $codexBin @RemainingArgs
+    }
     $global:SwitcherExitCode = $LASTEXITCODE
 }
 
@@ -1297,32 +1671,31 @@ function Invoke-InteractiveSelect {
 function Show-Usage {
     Write-Output @'
 用法：
-  codex-switcher                         交互选择 profile 并启动 Codex
-  codex-switcher official                使用默认/官方配置启动 Codex
-  codex-switcher vscode <名称>           带指定供应商环境启动 VS Code Codex
-  codex-switcher list [--json]           列出已有 profile（--json 输出机器可读格式）
-  codex-switcher sessions                列出全部会话（跨目录，含主题与所属目录）
-  codex-switcher sessions remove <ID>   删除指定会话（rm 亦可，删除前显示主题确认）
-  codex-switcher sessions rename <ID> <主题>  重命名会话（主题留空则清除自定义名）
-  codex-switcher stats                   统计全部会话（按 Provider 分组）
-  codex-switcher create <名称>           创建新的 profile（干净模板，不会复制主配置）
-  codex-switcher edit <名称>             用编辑器打开对应 TOML，退出后自动同步模型
-  codex-switcher sync-models <名称>      查询中转站 <base_url>/models 并同步模型目录
-  codex-switcher model <名称> [模型名]   查看/切换 profile 的 model（不带模型名时交互选择）
-  codex-switcher doctor [名称]           诊断 Codex 与 profile 环境（缺省检查全部 profile）
-  codex-switcher delete <名称> [--yes]   删除一个 profile（默认需要确认）
-  codex-switcher completion <shell>      输出 bash/zsh/fish/powershell 补全脚本
-  codex-switcher <名称> [Codex参数...]   启动指定 profile
+  codex-switcher                                   交互选择 profile 并启动 Codex
+  codex-switcher official                          使用默认/官方配置启动 Codex
+  codex-switcher <名称> [--shared] [Codex参数...]   在独立会话空间启动指定 profile
+  codex-switcher vscode <名称> [--isolated]        带指定供应商独立环境启动 VS Code Codex
+  codex-switcher list [--json]                     列出已有 profile（--json 输出机器可读格式）
+  codex-switcher sessions [--profile <名称>]       列出全部（或指定 profile 的）会话
+  codex-switcher sessions copy <ID> <目标profile>  复制会话到另一个 profile（保留原会话）
+  codex-switcher sessions move <ID> <目标profile>  移动会话到另一个 profile
+  codex-switcher sessions remove <ID>              删除指定会话（rm 亦可，删除前确认）
+  codex-switcher sessions rename <ID> [主题]       重命名会话（主题留空则清除自定义名）
+  codex-switcher stats                             统计全部会话（按 Profile 与 Provider 分组）
+  codex-switcher test [名称] [--all-models]        实测中转站 /models 与 /responses 连通性
+  codex-switcher create <名称>                     创建新的 profile（干净模板，不会复制主配置）
+  codex-switcher edit <名称>                       用编辑器打开对应 TOML，退出后自动同步模型
+  codex-switcher sync-models <名称|--all>          查询 <base_url>/models 并同步模型目录
+  codex-switcher model <名称> [模型名]             查看/切换 profile 的默认模型
+  codex-switcher doctor [名称]                     诊断 Codex 与 profile 环境
+  codex-switcher delete <名称> [--yes] [--purge]   删除 profile（--purge 同时清理独立会话目录）
+  codex-switcher completion <shell>                输出 bash/zsh/fish/powershell 补全脚本
 
-官方回退别名：official、default、reset、restore
-所有第三方 Provider（包括 DeepSeek）都走同一个通用流程：
-  create 生成干净模板，edit 填写 base_url 与 Key，退出编辑或执行 sync-models 时
-  自动查询 <base_url>/models 并生成 <名称>-models.json，/model 直接切换该中转站
-  支持的所有模型（有增有删、变更前自动备份）。
-环境变量：CODEX_SWITCHER_NO_AUTO_SYNC=1 可关闭自动同步，只保留手动 sync-models。
-编辑器：优先使用 CODEX_SWITCHER_EDITOR，其次 VISUAL/EDITOR，默认 notepad
-profile：<Codex 主目录>/<名称>.config.toml（默认 %USERPROFILE%\.codex，可用 CODEX_SWITCHER_CODEX_HOME 覆盖）
-认证文件 %USERPROFILE%\.codex\auth.json 不会被复制、删除或切换。
+会话隔离说明：
+  每个第三方 profile 默认使用独立 CODEX_HOME（%USERPROFILE%\.codex\profiles\<名称>），
+  CLI 与 VS Code 共用同一 profile 会话，避免不同供应商的会话混在左侧栏。
+  如需临时回到共享目录，启动时加 --shared 或设置 CODEX_SWITCHER_SHARED_HOME=1。
+  跨供应商续聊可用：codex-switcher sessions copy <会话ID> <目标profile>
 '@
 }
 
@@ -1341,9 +1714,9 @@ function Invoke-CodexSwitcher {
             '-h' { Show-Usage; return }
             '--help' { Show-Usage; return }
             'help' { Show-Usage; return }
-            '-v' { Write-Output 'codex-switcher 3.4.0-windows'; return }
-            '--version' { Write-Output 'codex-switcher 3.4.0-windows'; return }
-            'version' { Write-Output 'codex-switcher 3.4.0-windows'; return }
+            '-v' { Write-Output 'codex-switcher 3.5.0-windows'; return }
+            '--version' { Write-Output 'codex-switcher 3.5.0-windows'; return }
+            'version' { Write-Output 'codex-switcher 3.5.0-windows'; return }
             'list' {
                 if ($CommandArgs.Count -gt 1 -and $CommandArgs[1] -eq '--json') {
                     Get-ProfileListJson
@@ -1410,6 +1783,11 @@ function Invoke-CodexSwitcher {
                 Invoke-Stats
                 return
             }
+            'test' {
+                $tArgs = if ($CommandArgs.Count -gt 1) { @($CommandArgs[1..($CommandArgs.Count - 1)]) } else { @() }
+                Invoke-TestProfiles -TestArgs $tArgs
+                return
+            }
             'doctor' {
                 $only = if ($CommandArgs.Count -gt 1) { $CommandArgs[1] } else { '' }
                 $global:SwitcherExitCode = Invoke-Doctor -Only $only
@@ -1449,7 +1827,21 @@ function Invoke-CodexSwitcher {
                         Rename-Session -SessionId $CommandArgs[2] -Topic $topic
                         return
                     }
-                    throw 'sessions 命令不接受额外参数。用法：codex-switcher sessions [remove|rm|rename <会话ID>]'
+                    if ($sub -eq 'copy' -or $sub -eq 'move') {
+                        if ($CommandArgs.Count -lt 4) {
+                            throw "用法：codex-switcher sessions $sub <会话ID> <目标profile>"
+                        }
+                        Transfer-Session -Mode $sub -SessionId $CommandArgs[2] -TargetProfile $CommandArgs[3]
+                        return
+                    }
+                    if ($sub -eq '--profile' -or $sub -eq '-p') {
+                        if ($CommandArgs.Count -lt 3) {
+                            throw '请指定 profile 名称，例如：codex-switcher sessions --profile deepseek'
+                        }
+                        Invoke-Sessions -ProfileFilter $CommandArgs[2]
+                        return
+                    }
+                    throw "sessions 不支持参数 '$($CommandArgs[1])'。用法：codex-switcher sessions [--profile <名称>|copy|move|remove|rename ...]"
                 }
                 Invoke-Sessions
                 return
@@ -1468,9 +1860,13 @@ function Invoke-CodexSwitcher {
             }
             'sync-models' {
                 if ($CommandArgs.Count -lt 2) {
-                    throw '请指定 profile 名称，例如：codex-switcher sync-models provider-a'
+                    throw '请指定 profile 名称或 --all，例如：codex-switcher sync-models provider-a'
                 }
                 $name = $CommandArgs[1]
+                if ($name -eq '--all' -or $name -eq '-a') {
+                    Sync-AllModels
+                    return
+                }
                 Test-ValidName -Name $name
                 Sync-Models -Name $name
                 return
@@ -1485,20 +1881,22 @@ function Invoke-CodexSwitcher {
                 return
             }
             'delete' {
-                if ($CommandArgs.Count -lt 2) {
+                $name = ''
+                $yes = $false
+                $purge = $false
+                for ($idx = 1; $idx -lt $CommandArgs.Count; $idx++) {
+                    $arg = $CommandArgs[$idx]
+                    if ($arg -eq '--yes' -or $arg -eq '-y') { $yes = $true }
+                    elseif ($arg -eq '--purge') { $purge = $true }
+                    elseif ($arg.StartsWith('-')) { throw "delete 不支持参数：$arg" }
+                    elseif ([string]::IsNullOrWhiteSpace($name)) { $name = $arg }
+                    else { throw 'delete 只能指定一个 profile 名称。' }
+                }
+                if ([string]::IsNullOrWhiteSpace($name)) {
                     throw '请指定要删除的 profile，例如：codex-switcher delete provider-a'
                 }
-                $name = $CommandArgs[1]
-                $yes = $CommandArgs.Count -gt 2 -and $CommandArgs[2] -eq '--yes'
-                if ($name -eq '--yes') {
-                    if ($CommandArgs.Count -lt 3) {
-                        throw '请指定要删除的 profile。'
-                    }
-                    $name = $CommandArgs[2]
-                    $yes = $true
-                }
                 Test-ValidName -Name $name
-                Remove-Profile -Name $name -Yes:$yes
+                Remove-Profile -Name $name -Yes:$yes -Purge:$purge
                 return
             }
             'official' {

@@ -215,10 +215,74 @@ assert all("key_ok" in p and "experimental_bearer_token" not in p for p in d)
 ' "$test_root/list.json"
 test "$(CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete list --json | grep -c '^--json$')" = "1"
 
-# stats：会话统计
+# stats：会话统计（按 Profile 与 Provider）
 CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" stats | grep -q '会话统计'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" stats | grep -q '按 Profile：'
 CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" stats | grep -q 'custom'
 CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete stats | grep -q '^stats$'
+
+# create：新模板使用 profile 名称作为 model_provider
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" create my-relay >/dev/null
+grep -q '^model_provider = "my-relay"$' "$codex_home/my-relay.config.toml"
+grep -q '^\[model_providers\.my-relay\]$' "$codex_home/my-relay.config.toml"
+
+# 独立 CODEX_HOME 启动、共享资产软链、保留 [projects.*] 与 --shared 回退
+mkdir -p "$codex_home/skills/sample"
+printf '%s\n' '# rules' > "$codex_home/AGENTS.md"
+printf '%s\n' 'model_provider = "demo"' 'model = "gpt-test"' 'base_url = "https://api.example.com/v1"' 'experimental_bearer_token = "sk-0123456789abcdef"' 'model_catalog_json = "demo-models.json"' > "$codex_home/demo.config.toml"
+{
+  printf '%s\n' '#!/bin/sh' 'set -eu'
+  printf '%s\n' 'printf "CODEX_HOME=%s ARGS=%s\n" "$CODEX_HOME" "$*"'
+} > "$sync_bin/fake-codex"
+chmod +x "$sync_bin/fake-codex"
+
+launch_iso=$(CODEX_SWITCHER_CODEX_HOME="$codex_home" CODEX_SWITCHER_CODEX_BIN="$sync_bin/fake-codex" \
+  "$bin_dir/codex-switcher" demo --version)
+printf '%s\n' "$launch_iso" | grep -Fq "CODEX_HOME=$codex_home/profiles/demo ARGS=--version"
+test -L "$codex_home/profiles/demo/skills"
+test -L "$codex_home/profiles/demo/AGENTS.md"
+test -L "$codex_home/profiles/demo/demo-models.json"
+test -f "$codex_home/profiles/demo/config.toml"
+
+# 在独立 config.toml 中写入 [projects.*]，再次启动应保留
+printf '\n[projects."/tmp/kept"]\ntrust_level = "trusted"\n' >> "$codex_home/profiles/demo/config.toml"
+CODEX_SWITCHER_CODEX_HOME="$codex_home" CODEX_SWITCHER_CODEX_BIN="$sync_bin/fake-codex" \
+  "$bin_dir/codex-switcher" demo >/dev/null
+grep -Fq '[projects."/tmp/kept"]' "$codex_home/profiles/demo/config.toml"
+
+# --shared 回退模式
+launch_shared=$(CODEX_SWITCHER_CODEX_HOME="$codex_home" CODEX_SWITCHER_CODEX_BIN="$sync_bin/fake-codex" \
+  "$bin_dir/codex-switcher" demo --shared --version)
+printf '%s\n' "$launch_shared" | grep -Fq "CODEX_HOME=$codex_home ARGS=--profile demo --version"
+
+# 跨 profile sessions --profile / copy / move
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" sessions --profile official | grep -q "$test_sid"
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" sessions rename "$test_sid" 迁移测试主题 >/dev/null
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" sessions copy "$test_sid" demo >/dev/null
+copied_file="$codex_home/profiles/demo/sessions/2026/08/24/rollout-2026-08-24T02-00-00-$test_sid.jsonl"
+test -f "$copied_file"
+test -f "$copied_file.name"
+grep -q '"model_provider": "demo"' "$copied_file"
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" sessions --profile demo | grep -q '迁移测试主题'
+
+# sync-models --all 与 delete --purge
+printf '%s\n' 'model_provider = "my-relay"' 'model = "gpt-test"' 'base_url = "https://api.example.com/v1"' 'experimental_bearer_token = "sk-0123456789abcdef"' 'model_catalog_json = "my-relay-models.json"' > "$codex_home/my-relay.config.toml"
+PATH="$sync_bin:$PATH" CODEX_SWITCHER_CODEX_HOME="$codex_home" CODEX_SWITCHER_CODEX_BIN="$sync_bin/codex" \
+  "$bin_dir/codex-switcher" sync-models --all | grep -q '批量同步完成：成功 2 个，失败 0 个。'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" sessions move "$test_sid" my-relay >/dev/null
+test -f "$codex_home/profiles/my-relay/sessions/2026/08/24/rollout-2026-08-24T02-00-00-$test_sid.jsonl"
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" delete my-relay --yes --purge >/dev/null
+test ! -e "$codex_home/my-relay.config.toml"
+test ! -e "$codex_home/my-relay-models.json"
+test ! -e "$codex_home/profiles/my-relay"
+
+# 新命令补全检查
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete | grep -qx 'test'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete sync-models --a | grep -qx -- '--all'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete test --a | grep -qx -- '--all-models'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete sessions c | grep -qx 'copy'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete sessions copy "$test_sid" d | grep -qx 'demo'
+CODEX_SWITCHER_CODEX_HOME="$codex_home" "$bin_dir/codex-switcher" __complete delete demo --p | grep -qx -- '--purge'
 
 HOME="$test_home" "$bin_dir/codex-switcher" completion bash | grep -q '_codex_switcher_complete'
 HOME="$test_home" "$bin_dir/codex-switcher" completion zsh | grep -q 'compdef'

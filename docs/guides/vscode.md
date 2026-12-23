@@ -4,6 +4,8 @@
 
 ## VS Code 集成
 
+从 v3.5.0 起，`codex-switcher vscode <名称>` 与 CLI 共用同一个独立目录 `~/.codex/profiles/<名称>`，会自动链接模型目录（`<名称>-models.json`）以及 `skills/`、`rules/`、`AGENTS.md`、`plugins/` 等共享资产，实现同供应商 CLI ↔ VS Code 会话互通、不同供应商彻底隔离。
+
 完全退出已有 VS Code 后运行：
 
 ```sh

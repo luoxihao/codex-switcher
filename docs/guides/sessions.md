@@ -1,86 +1,68 @@
-# 会话管理
+# 会话管理与隔离
 
-> 本文说明用 `codex-switcher sessions` 查看与删除本地 Codex 会话。返回 [README](../../README.md)。
+> 本文说明按 Profile 隔离的会话机制，以及如何用 `codex-switcher sessions` 跨 Profile 查看、筛选、迁移、重命名与删除会话。返回 [README](../../README.md)。
 
-## 列出全部会话
+## 按 Profile 隔离会话（默认）
 
-`codex-switcher sessions` 跨目录递归扫描 Codex 的 `sessions` 目录（Linux/macOS 默认 `~/.codex/sessions`，Windows 默认 `%USERPROFILE%\.codex\sessions`），按时间列出所有会话：
+从 v3.5.0 起，每个第三方 Profile 默认运行在独立的 `CODEX_HOME`：
+
+- Linux/macOS：`~/.codex/profiles/<名称>`
+- Windows：`%USERPROFILE%\.codex\profiles\<名称>`
+- 官方配置（`official`）：继续使用主目录 `~/.codex`
+
+启动时 `codex-switcher` 会自动同步该 Profile 的配置（并保留 Codex 保存的 `[projects.*]` 信任目录与 `[tui.*]` 设置），同时软链共享主目录下的 `skills/`、`rules/`、`AGENTS.md`、`plugins/`、`models_cache.json`、`auth.json` 和对应的模型目录 JSON。
+
+这样：
+- **Codex 左侧会话栏只会显示当前 Profile/供应商自己的会话**，不再跨供应商混在一起；
+- 同一个 Profile 在 **CLI 与 VS Code** 下共享同一套会话；
+- 如果你仍想临时回到旧版共享目录模式，可传 `--shared` 或设置 `CODEX_SWITCHER_SHARED_HOME=1`：
 
 ```sh
-codex-switcher sessions
+codex-switcher my-api --shared
 ```
 
-输出包含时间、会话 ID、Provider、大小、所属目录和主题，与 `codex resume` 选择器看到的信息一致：
+## 列出与筛选会话
 
-```text
-时间                会话 ID                                Provider               大小  目录                       主题
-2026-08-03 11:30  019fc5ac-9dd5-7f23-ac4f-f5386ff76590 openai              166KB  /home/lg/develop/dws/backend 检查一下电脑环境
+`codex-switcher sessions` 会自动扫描官方主目录与全部独立 Profile 目录下的会话：
+
+```sh
+codex-switcher sessions                  # 列出全部 profile 的会话
+codex-switcher sessions --profile my-api # 只看 my-api 的会话
+codex-switcher sessions -p official      # 只看官方会话
 ```
 
-## 主题来源
+输出包含时间、所属 Profile、会话 ID、Provider、大小、所属目录和主题。
 
-- 默认取会话中第一条真实用户消息，与 `codex resume` 显示的会话标题一致；多行内容会折叠为一行并截断到 60 字符。
-- 若会话存在 Codex 自定义会话名（`*.jsonl.name` 旁路文件），优先显示自定义名。
-- 找不到主题的会话显示为空。
+## 跨 Profile 复制 / 移动会话
 
-## 数据位置
+当某个供应商额度用完或想换模型接着聊某条会话时，可以用 `copy`（保留原会话）或 `move`（移动）把会话迁到另一个 Profile（支持 `official`）：
 
-- Linux/macOS：`~/.codex/sessions`（可用 `CODEX_SWITCHER_CODEX_HOME` 覆盖）
-- Windows：`%USERPROFILE%\.codex\sessions`
+```sh
+codex-switcher sessions copy <会话ID> loctek_gate
+codex-switcher sessions move <会话ID> official
+```
 
-`sessions` 只读取会话文件，不会修改 Profile、`auth.json` 或 `config.toml`。
+迁移时会自动复制自定义主题文件（`*.jsonl.name`），并把新会话中 `session_meta.payload.model_provider` 更新为目标 Profile 的 `model_provider`，随后直接执行提示的恢复命令即可：
 
-## 删除会话
+```sh
+codex-switcher loctek_gate resume <会话ID>
+```
+
+## 删除与重命名会话
 
 ```sh
 codex-switcher sessions remove <会话ID>
-codex-switcher sessions rm <会话ID>     # rm 是 remove 的同义命令
-```
-
-删除前会显示该会话的主题并二次确认，输入 `y`/`yes` 才删除，其他输入均取消：
-
-```text
-会话 019fc5ac-9dd5-7f23-ac4f-f5386ff76590
-主题：检查一下电脑环境
-确定删除该会话文件？[y/N]
-```
-
-- 会话 ID 可以从 `codex-switcher sessions` 输出中复制。
-- 删除会话文件时会同时移除对应的 `*.jsonl.name` 自定义名旁路文件。
-- 找不到指定 ID 会直接报错，不会删除任何文件。
-
-## 重命名会话
-
-给会话设置自定义主题（写入 `*.jsonl.name` 旁路文件），`sessions` 列表、补全和 `codex resume` 都会优先显示自定义主题：
-
-```sh
+codex-switcher sessions rm <会话ID>
 codex-switcher sessions rename <会话ID> 新的主题
+codex-switcher sessions rename <会话ID>          # 清除自定义名称
 ```
 
-- 主题会折叠为单行（换行/制表符转空格）。
-- 不带主题执行会**清除**自定义名称，恢复首条用户消息作为主题：
-
-  ```sh
-  codex-switcher sessions rename <会话ID>
-  ```
-
-- 找不到指定 ID 会直接报错，不会修改任何文件。
+以上命令均支持跨官方与所有独立 Profile 目录自动定位会话。
 
 ## 会话统计
 
-按 Provider 汇总全部会话的数量、体积与时间范围，快速判断哪个中转站在实际使用：
+按 Profile 与 Provider 两个维度汇总全部会话的数量、体积与时间范围：
 
 ```sh
 codex-switcher stats
 ```
-
-输出示例：
-
-```text
-会话统计：29 个会话，72.0 MB
-按 Provider：
-  custom           20 个会话      60.0 MB  2026-08-03 ~ 2026-08-24
-  openai            9 个会话      12.0 MB  2026-08-03 ~ 2026-08-19
-```
-
-Provider 取自每个会话的 `session_meta.model_provider`；只读会话文件，不修改任何数据。
