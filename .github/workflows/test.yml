@@ -1,0 +1,34 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [develop, main, "refactor/**"]
+
+jobs:
+  unit-and-contract:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Unix shell syntax & install/uninstall test
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh
+          sh platforms/unix/tests/run-tests.sh
+
+      - name: Windows install/uninstall & unit/contract tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\platforms\windows\tests\run-tests.ps1
