@@ -1,0 +1,365 @@
+"""Grouped bilingual (ZH / EN) help text for codex-switcher and every subcommand."""
+
+from typing import Dict, List, Optional, Tuple
+
+MAIN_HELP = """codex-switcher — Codex CLI / VS Code 多供应商切换工具 / Multi-provider switcher for Codex CLI & VS Code
+
+用法 / Usage:
+  codex-switcher [command] [options]
+  codex-switcher <profile> [--shared] [Codex args...]
+
+启动 / Launch:
+  (无参数 / no args)    交互选择 profile 启动 / Interactively pick a profile and launch Codex
+  <profile>             在独立会话空间启动 Codex / Launch profile in isolated CODEX_HOME
+  official              使用官方 OpenAI Codex（别名 / aliases: default, reset, restore）
+  vscode <profile>      使用独立环境启动 VS Code Codex / Launch VS Code with profile CODEX_HOME
+
+Profile 管理 / Profile Management:
+  list [--json]         列出所有 profile / List configured profiles
+  show <profile>        查看 profile 详情（Key 脱敏）/ Inspect profile (API key masked)
+  create <profile>      创建干净模板 / Create a new clean profile template
+  edit <profile>        编辑配置并自动同步模型 / Edit TOML and auto-sync models
+  model <profile> [m]   查看或切换默认模型 / View or switch default model
+  sync-models <p|--all> 同步远端 /models 目录 / Sync model catalog(s) from /models
+  delete <profile>      删除 profile（别名 / aliases: remove, rm）
+
+探测与诊断 / Probe & Diagnostics:
+  test [profile]        双协议探测连通性，支持 --fix / Probe /responses & /chat/completions
+  doctor [profile]      检查本地配置与环境健康 / Diagnose CLI, configs, and catalogs
+
+会话管理 / Session Management:
+  sessions              列出或搜索跨 profile 会话 / List or search sessions across profiles
+  sessions organize     预览/执行旧会话归位与去重 / Preview or apply migration & dedup
+  sessions copy         复制会话到目标 profile / Copy session to another profile
+  sessions move         移动会话到目标 profile / Move session to another profile
+  sessions rename       重命名或清除自定义标题 / Rename session or clear custom title
+  sessions remove       删除指定会话（别名 / alias: rm）/ Delete a session with confirmation
+  stats [--json]        按 Profile 与 Provider 统计 / Session stats by profile & provider
+
+其他 / Utilities:
+  completion <shell>    输出补全脚本 (bash/zsh/fish/powershell) / Print completion script
+  help [command]        显示总帮助或子命令帮助 / Show general or subcommand help
+  version, -V           显示版本号 / Show version
+
+会话隔离 / Session Isolation:
+  第三方 profile 默认使用独立 CODEX_HOME（~/.codex/profiles/<name>），CLI 与 VS Code 共用，
+  并自动软链共享 skills / rules / AGENTS.md / plugins / auth.json。
+  Third-party profiles run in isolated CODEX_HOME (~/.codex/profiles/<name>) shared between
+  CLI and VS Code, with reusable assets linked from the primary Codex home.
+
+常用环境变量 / Environment Variables:
+  CODEX_SWITCHER_NO_AUTO_SYNC=1   关闭自动同步 / Disable automatic model catalog sync
+  CODEX_SWITCHER_SHARED_HOME=1    默认共享主目录 / Default to shared primary CODEX_HOME
+  CODEX_SWITCHER_PROXY            official 代理覆盖 / Override proxy URL for official mode
+  CODEX_SWITCHER_EDITOR           edit 默认编辑器 / Override editor (fallback: VISUAL/EDITOR)
+  CODEX_SWITCHER_CODEX_HOME       覆盖 Codex 主目录 / Override primary CODEX_HOME
+
+查看子命令详细用法 / Detailed help for any command:
+  codex-switcher help <command>
+  codex-switcher <command> --help
+  例 / e.g.: codex-switcher test --help | codex-switcher sessions organize --help
+
+透传说明 / Pass-through:
+  codex-switcher <profile> --help 会原样透传给原生 Codex CLI。
+  <profile> --help is passed through unchanged to Codex CLI."""
+
+SUBCOMMAND_HELP: Dict[str, str] = {
+    "official": """用法 / Usage:
+  codex-switcher official [Codex args...]
+  别名 / Aliases: default, reset, restore
+
+说明 / Description:
+  清理第三方 Provider 环境变量，使用主目录 ~/.codex 启动官方 OpenAI Codex。
+  Clears third-party provider environment variables and launches official OpenAI Codex.
+
+代理 / Proxy:
+  若官方账号读取超时，可在 ~/.config/codex-switcher/proxy 写入 HTTP 代理地址，
+  或设置 CODEX_SWITCHER_PROXY；已有代理环境变量优先。仅影响 official 模式。
+  Set an HTTP proxy in ~/.config/codex-switcher/proxy or CODEX_SWITCHER_PROXY.
+  Existing proxy env vars take precedence. Applies only to official mode.
+
+示例 / Examples:
+  codex-switcher official
+  codex-switcher official resume --last
+  CODEX_SWITCHER_PROXY=http://127.0.0.1:7897 codex-switcher official""",
+    "vscode": """用法 / Usage:
+  codex-switcher vscode <profile|official> [--isolated] [VS Code args...]
+
+说明 / Description:
+  使用指定 profile 的独立 CODEX_HOME 启动 VS Code 窗口（与 CLI 会话互通）。
+  Launches VS Code inheriting the profile's isolated CODEX_HOME (shared with CLI).
+
+选项 / Options:
+  --isolated    使用独立 VS Code 用户数据目录 / Launch with isolated VS Code user-data-dir
+
+示例 / Examples:
+  codex-switcher vscode loctek_gate
+  codex-switcher vscode loctek_gate --isolated
+  codex-switcher vscode official""",
+    "list": """用法 / Usage:
+  codex-switcher list [--json]
+
+说明 / Description:
+  列出全部已配置的第三方 profile。
+  List all configured third-party profiles.
+
+选项 / Options:
+  --json    输出机器可读 JSON（含模型、地址、Key 状态、独立目录、会话数，不含明文 Key）
+            Output machine-readable JSON (never exposes raw API keys)
+
+示例 / Examples:
+  codex-switcher list
+  codex-switcher list --json""",
+    "show": """用法 / Usage:
+  codex-switcher show <profile> [--json]
+
+说明 / Description:
+  查看单个 profile 的配置详情，API Key 自动脱敏显示。
+  Inspect configuration details for a single profile with the API key masked.
+
+选项 / Options:
+  --json    输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher show loctek_gate
+  codex-switcher show deepseek --json""",
+    "create": """用法 / Usage:
+  codex-switcher create <profile>
+
+说明 / Description:
+  创建干净的 profile TOML 模板（~/.codex/<profile>.config.toml），权限设为 600。
+  Creates a clean profile TOML template with mode 600 (never overwrites existing files).
+
+示例 / Examples:
+  codex-switcher create my-relay
+  codex-switcher edit my-relay""",
+    "edit": """用法 / Usage:
+  codex-switcher edit <profile|official>
+
+说明 / Description:
+  用编辑器打开 profile 配置文件（官方为 config.toml）；第三方配置退出后自动同步模型目录。
+  Opens the profile TOML in your editor and auto-syncs models on exit (unless disabled).
+
+环境变量 / Environment:
+  CODEX_SWITCHER_EDITOR / VISUAL / EDITOR    指定编辑器 / Preferred editor
+  CODEX_SWITCHER_NO_AUTO_SYNC=1              退出后跳过自动同步 / Skip auto-sync on exit
+
+示例 / Examples:
+  codex-switcher edit loctek_gate
+  CODEX_SWITCHER_EDITOR=nano codex-switcher edit deepseek""",
+    "model": """用法 / Usage:
+  codex-switcher model <profile> [model-name]
+
+说明 / Description:
+  查看或切换 profile 的默认模型；不传模型名时进入交互编号选择。
+  View or switch the default model for a profile (interactive picker if omitted).
+
+示例 / Examples:
+  codex-switcher model loctek_gate
+  codex-switcher model loctek_gate gpt-6.1-sol""",
+    "sync-models": """用法 / Usage:
+  codex-switcher sync-models <profile|--all>
+
+说明 / Description:
+  查询中转站 <base_url>/models，按远端最新列表增删并合并模型元数据（变更前自动备份 .bak）。
+  Queries <base_url>/models and updates the model catalog with automatic .bak backup.
+
+选项 / Options:
+  --all, -a    批量同步所有已配置 profile / Sync every configured profile
+
+示例 / Examples:
+  codex-switcher sync-models loctek_gate
+  codex-switcher sync-models --all""",
+    "delete": """用法 / Usage:
+  codex-switcher delete <profile> [--yes] [--purge]
+  别名 / Aliases: remove, rm
+
+说明 / Description:
+  删除 profile 配置文件；默认保留独立会话目录与 auth.json。
+  Deletes a profile config file; keeps isolated sessions and auth.json by default.
+
+选项 / Options:
+  --yes, -y    跳过确认提示 / Skip confirmation prompt
+  --purge      同时删除独立会话目录与模型目录 / Also delete isolated home and catalog
+
+示例 / Examples:
+  codex-switcher delete old-relay
+  codex-switcher delete old-relay --yes --purge""",
+    "test": """用法 / Usage:
+  codex-switcher test [profile] [--all-models] [--fix] [--json]
+
+说明 / Description:
+  实测中转站 GET /models 与 POST /responses；/responses 失败时自动回退探测 /chat/completions。
+  Probes GET /models and POST /responses, falling back to /chat/completions on failure.
+
+选项 / Options:
+  --all-models    并发测试模型目录内全部模型 / Probe every model in the catalog concurrently
+  --fix           默认模型不可用时，仅将其切换到最快可用 /responses 模型（不删目录条目）
+                  Switch default model to fastest working /responses model (keeps catalog)
+  --json          输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher test
+  codex-switcher test loctek-llm --all-models
+  codex-switcher test loctek_gate --fix""",
+    "doctor": """用法 / Usage:
+  codex-switcher doctor [profile] [--json]
+
+说明 / Description:
+  离线诊断 Codex CLI、各 profile 的 base_url / Key / 模型目录 / 默认模型及独立会话目录状态。
+  Diagnoses Codex CLI, base_url, API key, model catalog, default model, and isolated home.
+
+选项 / Options:
+  --json    输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher doctor
+  codex-switcher doctor loctek_gate --json""",
+    "sessions": """用法 / Usage:
+  codex-switcher sessions [--profile <name>] [--search <keyword>] [--json]
+  codex-switcher sessions <organize|copy|move|rename|remove> ...
+
+说明 / Description:
+  跨官方与全部独立 profile 目录查看、搜索、归位、去重、迁移、重命名与删除会话。
+  List, search, organize, deduplicate, transfer, rename, and remove sessions across profiles.
+
+子命令 / Subcommands:
+  organize [--apply] [--json]   预览/执行旧会话归位与重复清理 / Migrate & dedup sessions
+  copy <id> <target-profile>    复制会话到另一 profile / Copy session to another profile
+  move <id> <target-profile>    移动会话到另一 profile / Move session to another profile
+  rename <id> [new-title]       重命名或清除自定义标题 / Rename or clear custom title
+  remove <id> (alias: rm)       删除指定会话 / Delete a session with confirmation
+
+选项 / Options:
+  --profile, -p <name>     按 profile 筛选 / Filter by profile (e.g. official, opencode)
+  --search, -s <keyword>   按主题/目录/ID/Provider 关键词搜索 / Case-insensitive search
+  --json                   输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher sessions
+  codex-switcher sessions --profile opencode
+  codex-switcher sessions --search 网关 --json
+  codex-switcher help sessions organize""",
+    "sessions organize": """用法 / Usage:
+  codex-switcher sessions organize [--apply] [--json]
+
+说明 / Description:
+  整理升级前遗留在 official 目录的第三方会话，并清理跨目录重复的会话 ID。
+  默认仅预览（dry-run），不会修改或删除任何文件；重复项保留更大（或更新）的副本。
+  Migrates legacy third-party sessions from official and deduplicates session IDs.
+  Dry-run by default; keeps the larger (tie-break: newer) copy on duplicates.
+
+选项 / Options:
+  --apply    真正执行归位与去重 / Apply planned moves and duplicate removals
+  --json     输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher sessions organize
+  codex-switcher sessions organize --apply""",
+    "sessions copy": """用法 / Usage:
+  codex-switcher sessions copy <session-id> <target-profile|official>
+
+说明 / Description:
+  复制会话到另一个 profile（保留原会话），自动同步 .name 标题并更新 model_provider。
+  Copies a session to another profile, preserving the original and updating model_provider.
+
+示例 / Examples:
+  codex-switcher sessions copy 019fabc1-2222-3333-4444-555566667777 loctek_gate""",
+    "sessions move": """用法 / Usage:
+  codex-switcher sessions move <session-id> <target-profile|official>
+
+说明 / Description:
+  移动会话到另一个 profile，自动同步 .name 标题并更新 model_provider。
+  Moves a session to another profile, preserving .name title and updating model_provider.
+
+示例 / Examples:
+  codex-switcher sessions move 019fabc1-2222-3333-4444-555566667777 official""",
+    "sessions rename": """用法 / Usage:
+  codex-switcher sessions rename <session-id> [new-title]
+
+说明 / Description:
+  写入 *.jsonl.name 设置自定义会话标题；不传标题则清除自定义名。
+  Sets a custom session title (*.jsonl.name); omit title to clear it.
+
+示例 / Examples:
+  codex-switcher sessions rename 019fabc1-2222-3333-4444-555566667777 网关排查
+  codex-switcher sessions rename 019fabc1-2222-3333-4444-555566667777""",
+    "sessions remove": """用法 / Usage:
+  codex-switcher sessions remove <session-id>
+  别名 / Alias: rm
+
+说明 / Description:
+  交互确认后删除指定会话文件及其 .name 标题文件（自动跨所有 profile 定位）。
+  Deletes a session file and its .name sidecar after confirmation.
+
+示例 / Examples:
+  codex-switcher sessions rm 019fabc1-2222-3333-4444-555566667777""",
+    "stats": """用法 / Usage:
+  codex-switcher stats [--json]
+
+说明 / Description:
+  按 Profile 与 Provider 两个维度统计全部会话数量、磁盘占用和时间跨度。
+  Shows session count, disk usage, and date range grouped by profile and provider.
+
+选项 / Options:
+  --json    输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher stats
+  codex-switcher stats --json""",
+    "completion": """用法 / Usage:
+  codex-switcher completion <bash|zsh|fish|powershell>
+
+说明 / Description:
+  向标准输出打印对应 Shell 的动态补全脚本。
+  Prints the dynamic shell completion script to stdout.
+
+示例 / Examples:
+  codex-switcher completion bash
+  codex-switcher completion zsh""",
+}
+
+_ALIASES: Dict[str, str] = {
+    "default": "official",
+    "reset": "official",
+    "restore": "official",
+    "remove": "delete",
+    "rm": "delete",
+    "sessions rm": "sessions remove",
+}
+
+HELP_TOPICS: Tuple[str, ...] = tuple(
+    sorted(
+        {
+            "official",
+            "vscode",
+            "list",
+            "show",
+            "create",
+            "edit",
+            "model",
+            "sync-models",
+            "delete",
+            "test",
+            "doctor",
+            "sessions",
+            "stats",
+            "completion",
+        }
+    )
+)
+
+
+def is_help_flag(arg: str) -> bool:
+    return arg in ("-h", "--help")
+
+
+def get_help_text(args: Optional[List[str]] = None) -> Optional[str]:
+    """Resolve help text for `args` (empty -> main help, unknown -> None)."""
+    if not args:
+        return MAIN_HELP
+    key = " ".join(part.strip() for part in args if part.strip())
+    if not key:
+        return MAIN_HELP
+    canonical = _ALIASES.get(key, key)
+    return SUBCOMMAND_HELP.get(canonical)

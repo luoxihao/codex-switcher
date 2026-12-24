@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .errors import SwitcherError
+from .help_text import HELP_TOPICS
 from .paths import get_codex_home, get_completion_search_dirs
 from .profiles import list_profile_models, list_profiles
 from .sessions import session_completions
@@ -43,7 +44,13 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return list(TOP_LEVEL_COMMANDS) + list_profiles(home)
 
     first = words[0]
-    if first in ("create", "official", "default", "reset", "restore", "help", "version", "__complete"):
+    if first in ("create", "official", "default", "reset", "restore", "version", "__complete"):
+        return []
+    if first == "help":
+        if len(words) == 2:
+            return list(HELP_TOPICS)
+        if len(words) == 3 and words[1] == "sessions":
+            return ["organize", "copy", "move", "rename", "remove", "rm"]
         return []
     if first == "list":
         return ["--json"] if len(words) == 2 else []

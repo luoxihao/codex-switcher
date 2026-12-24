@@ -597,6 +597,52 @@ class CliContractTests(unittest.TestCase):
             self.assertEqual(rc.returncode, 0)
             self.assertIn(expected, rc.stdout)
 
+    def test_bilingual_subcommand_help_and_profile_passthrough(self):
+        # Main help is bilingual and grouped
+        r_main = self.run_cli("--help")
+        self.assertEqual(r_main.returncode, 0, r_main.stderr)
+        self.assertIn("Launch", r_main.stdout)
+        self.assertIn("Profile 管理", r_main.stdout)
+        self.assertIn("Session Management", r_main.stdout)
+
+        # Subcommand --help / -h and `help <cmd>` all work cleanly
+        for args, needle in [
+            (("test", "--help"), "--fix"),
+            (("sessions", "--help"), "organize"),
+            (("sessions", "organize", "--help"), "--apply"),
+            (("show", "-h"), "masked"),
+            (("help", "sync-models"), "--all"),
+            (("help", "sessions", "copy"), "model_provider"),
+            (("help", "rm"), "--purge"),
+            (("official", "--help"), "Proxy"),
+        ]:
+            r = self.run_cli(*args)
+            self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+            self.assertIn("用法 / Usage", r.stdout, f"{args} missing bilingual header")
+            self.assertIn(needle, r.stdout, f"{args} missing {needle!r}")
+
+        # Unknown help topic returns non-zero with bilingual message
+        r_unk = self.run_cli("help", "no-such-cmd")
+        self.assertNotEqual(r_unk.returncode, 0)
+        self.assertIn("Unknown help topic", r_unk.stderr)
+
+        # help completion
+        r_hc = self.run_cli("__complete", "help", "s")
+        self.assertEqual(r_hc.returncode, 0)
+        self.assertIn("sessions", r_hc.stdout)
+        self.assertIn("show", r_hc.stdout)
+
+        # <profile> --help must STILL pass through straight to Codex CLI
+        self.write_profile("demo")
+        (self.codex_home / "demo-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test"}]}),
+            encoding="utf-8",
+        )
+        r_pt = self.run_cli("demo", "--help")
+        self.assertEqual(r_pt.returncode, 0, r_pt.stderr)
+        info = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(info["args"], ["--help"])
+
 
 if __name__ == "__main__":
     unittest.main()
