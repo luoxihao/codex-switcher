@@ -11,6 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from codex_switcher.catalog import merge_model_catalog  # noqa: E402
+from codex_switcher.help_text import HELP_TOPICS, MAIN_HELP, get_help_text  # noqa: E402
 from codex_switcher.homes import sync_profile_config  # noqa: E402
 from codex_switcher.http_client import short_error_message  # noqa: E402
 from codex_switcher.profiles import create_profile, is_placeholder_key, mask_secret, validate_name  # noqa: E402
@@ -212,6 +213,19 @@ class CoreLogicTests(unittest.TestCase):
         ]
         self.assertEqual([r["sid"] for r in filter_sessions(rows, "网关")], ["1"])
         self.assertEqual([r["sid"] for r in filter_sessions(rows, "OFFICIAL")], ["2"])
+
+    def test_bilingual_help_covers_all_commands_and_aliases(self):
+        self.assertIn("用法 / Usage", MAIN_HELP)
+        for topic in HELP_TOPICS:
+            text = get_help_text([topic])
+            self.assertIsNotNone(text, f"missing help for {topic}")
+            self.assertIn("用法 / Usage", text)
+            self.assertIn("说明 / Description", text)
+        for nested in (["sessions", "organize"], ["sessions", "copy"], ["sessions", "move"], ["sessions", "rename"], ["sessions", "remove"], ["sessions", "rm"]):
+            self.assertIsNotNone(get_help_text(nested), f"missing help for {nested}")
+        self.assertEqual(get_help_text(["rm"]), get_help_text(["delete"]))
+        self.assertEqual(get_help_text(["default"]), get_help_text(["official"]))
+        self.assertIsNone(get_help_text(["nonexistent-command"]))
 
 
 if __name__ == "__main__":
