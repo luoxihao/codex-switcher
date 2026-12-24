@@ -134,6 +134,9 @@ class CoreLogicTests(unittest.TestCase):
         self.assertFalse(stale_link.exists())
         self.assertFalse(stale_link.is_symlink())
         self.assertTrue(primary_auth.is_file())
+        synced_cfg = (p_home / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("requires_openai_auth = false", synced_cfg)
+        self.assertNotIn("requires_openai_auth = true", synced_cfg)
 
     def test_sync_profile_config_preserves_projects_and_tui(self):
         src = self.tmp / "src.toml"

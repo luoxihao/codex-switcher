@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 from typing import Optional
 
 from .errors import SwitcherError, write_text_atomic
@@ -28,9 +29,20 @@ def _is_preservable(sec_name: str) -> bool:
     )
 
 
-def sync_profile_config(src_path: Path, dst_path: Path, base_path: Optional[Path] = None) -> None:
+def sync_profile_config(
+    src_path: Path,
+    dst_path: Path,
+    base_path: Optional[Path] = None,
+    disable_openai_auth: bool = False,
+) -> None:
     """Sync profile TOML into isolated CODEX_HOME while preserving [projects.*] / [tui.*]."""
     src_text = src_path.read_text(encoding="utf-8")
+    if disable_openai_auth:
+        src_text = re.sub(
+            r"(?m)^(\s*requires_openai_auth\s*=\s*)true(\s*(?:#.*)?)$",
+            r"\1false\2",
+            src_text,
+        )
     src_header, src_sections = split_sections(src_text)
     seen = {name for name, _ in src_sections}
     preserved = []
@@ -92,7 +104,13 @@ def prepare_profile_home(codex_home: Path, name: str) -> Path:
         except OSError:
             pass
 
-    sync_profile_config(profile_file, p_home / "config.toml", codex_home / "config.toml")
+    has_own_key = not is_placeholder_key(resolve_profile_key(profile_file))
+    sync_profile_config(
+        profile_file,
+        p_home / "config.toml",
+        codex_home / "config.toml",
+        disable_openai_auth=has_own_key,
+    )
     link_shared_asset(profile_file, p_home / f"{name}.config.toml")
 
     catalog = get_catalog_name(profile_file, name)
@@ -106,7 +124,6 @@ def prepare_profile_home(codex_home: Path, name: str) -> Path:
     # Do NOT link official ChatGPT auth.json into profiles that carry their own API key;
     # otherwise Codex can hijack requests (especially when model_provider="OpenAI" and
     # requires_openai_auth=true) onto chatgpt.com instead of the configured relay.
-    has_own_key = not is_placeholder_key(resolve_profile_key(profile_file))
     if has_own_key:
         _remove_stale_auth_link(codex_home, p_home)
     else:
