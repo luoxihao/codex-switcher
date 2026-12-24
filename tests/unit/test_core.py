@@ -270,6 +270,67 @@ class CoreLogicTests(unittest.TestCase):
             row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row[0], "relay")
 
+    def test_sync_profile_config_rewrites_req_auth_with_inline_comment_and_env_key(self):
+        import os
+        from codex_switcher.homes import find_running_daemon_pids, prepare_profile_home
+
+        p_file = self.tmp / "envrelay.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\nmodel = "gpt-test"\n\n'
+            '[model_providers.OpenAI]\nbase_url = "https://example.com/v1"\n'
+            "  requires_openai_auth = true # legacy comment\n"
+            'env_key = "CS_UNIT_TEST_RELAY_KEY"\n',
+            encoding="utf-8",
+        )
+        old_val = os.environ.get("CS_UNIT_TEST_RELAY_KEY")
+        os.environ["CS_UNIT_TEST_RELAY_KEY"] = "sk-env-secret-123456"
+        try:
+            primary_auth = self.tmp / "auth.json"
+            primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+            p_home = prepare_profile_home(self.tmp, "envrelay")
+            synced = (p_home / "config.toml").read_text(encoding="utf-8")
+            self.assertIn("requires_openai_auth = false # legacy comment", synced)
+            self.assertFalse((p_home / "auth.json").exists())
+        finally:
+            if old_val is None:
+                os.environ.pop("CS_UNIT_TEST_RELAY_KEY", None)
+            else:
+                os.environ["CS_UNIT_TEST_RELAY_KEY"] = old_val
+
+        # Daemon PID detection ignores dead PIDs and finds live current PID
+        daemon_dir = p_home / "app-server-daemon"
+        daemon_dir.mkdir(parents=True)
+        (daemon_dir / "daemon.pid").write_text(json.dumps({"pid": 999999}), encoding="utf-8")
+        (daemon_dir / "daemon-updater.pid").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        live = find_running_daemon_pids(p_home)
+        if os.name != "nt":
+            self.assertEqual(live, [os.getpid()])
+        else:
+            self.assertIn(os.getpid(), live)
+
+    def test_prepare_profile_home_warns_on_live_daemon_when_auth_changes(self):
+        import io
+        import os
+        from contextlib import redirect_stderr
+        from codex_switcher.homes import prepare_profile_home
+
+        p_file = self.tmp / "warnd.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\nmodel = "gpt-test"\n\n'
+            '[model_providers.OpenAI]\nbase_url = "https://example.com/v1"\n'
+            'requires_openai_auth = true\nexperimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        daemon_dir = self.tmp / "profiles" / "warnd" / "app-server-daemon"
+        daemon_dir.mkdir(parents=True)
+        (daemon_dir / "daemon.pid").write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            prepare_profile_home(self.tmp, "warnd")
+        self.assertIn("app-server", buf.getvalue())
+        self.assertIn(str(os.getpid()), buf.getvalue())
+
     def test_bilingual_help_covers_all_commands_and_aliases(self):
         self.assertIn("用法 / Usage", MAIN_HELP)
         for topic in HELP_TOPICS:
