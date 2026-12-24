@@ -22,7 +22,7 @@ test -x "$bin_dir/codex-switcher"
 test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/__main__.py"
 test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
-HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '4.1.0'
+HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '4.2.0'
 
 if [ "$(uname -s)" = "Darwin" ]; then
   bash_rc="$test_home/.bash_profile"
