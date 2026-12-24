@@ -1,0 +1,63 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit, contract, and Unix install tests
+        run: |
+          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh
+          sh platforms/unix/tests/run-tests.sh
+
+      - name: Package release archives
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG="codex-switcher-${TAG}"
+          mkdir -p "dist/${PKG}"
+          cp -r README.md CHANGELOG.md install.sh uninstall.sh install.ps1 uninstall.ps1 assets docs platforms src "dist/${PKG}/"
+          rm -rf "dist/${PKG}/src/codex_switcher/__pycache__"
+          (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}")
+          (cd dist && zip -rq "${PKG}.zip" "${PKG}")
+          rm -rf "dist/${PKG}"
+
+      - name: Extract release notes for tag
+        id: notes
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          python3 - "$TAG" <<'PY' > release_notes.md
+          import pathlib, sys
+          tag = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          marker = f"## {tag}"
+          if marker in text:
+              section = text.split(marker, 1)[1]
+              section = section.split("\n---\n", 1)[0].rstrip()
+              print(f"## {tag}{section}")
+          else:
+              print(f"Release {tag}")
+          PY
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_file: release_notes.md
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
