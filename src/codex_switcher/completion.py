@@ -21,6 +21,7 @@ TOP_LEVEL_COMMANDS = (
     "doctor",
     "stats",
     "test",
+    "show",
     "vscode",
     "official",
     "default",
@@ -46,8 +47,22 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return []
     if first == "list":
         return ["--json"] if len(words) == 2 else []
-    if first in ("edit", "doctor"):
+    if first == "edit":
         return list_profiles(home) if len(words) == 2 else []
+    if first == "doctor":
+        if len(words) == 2:
+            return ["--json"] + list_profiles(home)
+        if len(words) == 3:
+            return ["--json"]
+        return []
+    if first == "show":
+        if len(words) == 2:
+            return list_profiles(home)
+        if len(words) == 3:
+            return ["--json"]
+        return []
+    if first == "stats":
+        return ["--json"] if len(words) == 2 else []
     if first == "sync-models":
         return ["--all"] + list_profiles(home) if len(words) == 2 else []
     if first == "model":
@@ -61,9 +76,9 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return []
     if first == "test":
         if len(words) == 2:
-            return ["--all-models"] + list_profiles(home)
-        if len(words) == 3:
-            return ["--all-models"]
+            return ["--all-models", "--fix", "--json"] + list_profiles(home)
+        if len(words) in (3, 4):
+            return ["--all-models", "--fix", "--json"]
         return []
     if first == "vscode":
         if len(words) == 2:
@@ -79,14 +94,19 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return []
     if first == "sessions":
         if len(words) == 2:
-            return ["remove", "rm", "rename", "copy", "move", "--profile"]
+            return ["remove", "rm", "rename", "copy", "move", "organize", "--profile", "--search", "--json"]
         if len(words) == 3:
             if words[1] in ("remove", "rm", "rename", "copy", "move"):
                 return session_completions(home)
+            if words[1] == "organize":
+                return ["--apply", "--json"]
             if words[1] in ("--profile", "-p"):
                 return ["official"] + list_profiles(home)
-        if len(words) == 4 and words[1] in ("copy", "move"):
-            return ["official"] + list_profiles(home)
+        if len(words) == 4:
+            if words[1] in ("copy", "move"):
+                return ["official"] + list_profiles(home)
+            if words[1] == "organize":
+                return ["--apply", "--json"]
         return []
     if first == "completion":
         return ["bash", "zsh", "fish", "powershell"] if len(words) == 2 else []

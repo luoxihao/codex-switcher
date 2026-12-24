@@ -28,6 +28,7 @@ RESERVED_NAMES = frozenset(
         "doctor",
         "stats",
         "test",
+        "show",
         "vscode",
         "official",
         "default",
@@ -63,6 +64,95 @@ def is_placeholder_key(key: str) -> bool:
     if key.startswith(("PASTE_", "REPLACE_", "YOUR_", "<")):
         return True
     return len(key) < 10
+
+
+def mask_secret(value: str) -> str:
+    """Mask an API key for safe terminal display."""
+    if not value:
+        return "（未设置）"
+    if is_placeholder_key(value):
+        return f"（占位符：{value}）"
+    if len(value) <= 10:
+        return "***"
+    return f"{value[:6]}***{value[-4:]}"
+
+
+def get_profile_details(name: str, codex_home: Optional[Path] = None) -> Dict[str, object]:
+    """Build a secret-safe structured summary of a single profile."""
+    validate_name(name)
+    reject_reserved_name(name)
+    home = codex_home or get_codex_home()
+    target = get_profile_config_path(home, name)
+    if not target.is_file():
+        raise SwitcherError(f"不存在 profile：{name}")
+
+    raw_key = get_toml_string(target, "experimental_bearer_token")
+    env_key_name = get_toml_string(target, "env_key")
+    if is_placeholder_key(raw_key) and env_key_name:
+        env_val = os.environ.get(env_key_name, "")
+        key_display = f"{mask_secret(env_val)} (env:{env_key_name})" if env_val else f"（未设置 env:{env_key_name}）"
+        key_ok = not is_placeholder_key(env_val)
+    else:
+        key_display = mask_secret(raw_key)
+        key_ok = not is_placeholder_key(raw_key)
+
+    catalog = get_catalog_name(target, name)
+    catalog_file = home / catalog
+    models: List[str] = []
+    if catalog_file.is_file():
+        try:
+            models = list_profile_models(name, home)
+        except SwitcherError:
+            models = []
+
+    model = get_toml_string(target, "model")
+    p_home = get_profile_home(home, name)
+    return {
+        "name": name,
+        "config_path": str(target),
+        "model_provider": get_toml_string(target, "model_provider") or name,
+        "model": model,
+        "model_in_catalog": (not model) or (model in models) if models else None,
+        "reasoning_effort": get_toml_string(target, "model_reasoning_effort"),
+        "base_url": get_toml_string(target, "base_url"),
+        "wire_api": get_toml_string(target, "wire_api"),
+        "key_ok": key_ok,
+        "key_masked": key_display,
+        "catalog_path": str(catalog_file),
+        "catalog_exists": catalog_file.is_file(),
+        "model_count": len(models),
+        "models": models,
+        "home": str(p_home),
+        "home_initialized": p_home.is_dir(),
+        "sessions": count_profile_sessions(p_home),
+    }
+
+
+def show_profile(name: str, as_json: bool = False, codex_home: Optional[Path] = None) -> None:
+    info = get_profile_details(name, codex_home)
+    if as_json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+        return
+    print(f"Profile：{info['name']}")
+    print(f"  配置文件：{info['config_path']}")
+    print(f"  Provider：{info['model_provider']}")
+    print(f"  base_url：{info['base_url'] or '（未设置）'}")
+    print(f"  wire_api：{info['wire_api'] or '（未设置）'}")
+    print(f"  API Key ：{info['key_masked']}")
+    model_str = str(info["model"] or "（未设置）")
+    if info["model_in_catalog"] is False:
+        model_str += "（警告：不在模型目录中）"
+    print(f"  默认模型：{model_str}")
+    if info["reasoning_effort"]:
+        print(f"  推理强度：{info['reasoning_effort']}")
+    if info["catalog_exists"]:
+        models = info["models"]
+        preview = "、".join(models[:10]) + ("..." if len(models) > 10 else "")
+        print(f"  模型目录：{info['catalog_path']}（{info['model_count']} 个：{preview}）")
+    else:
+        print(f"  模型目录：{info['catalog_path']}（不存在，可运行 sync-models {name}）")
+    home_state = "已初始化" if info["home_initialized"] else "未初始化（首次启动时自动创建）"
+    print(f"  独立目录：{info['home']}（{home_state}，{info['sessions']} 个会话）")
 
 
 def resolve_profile_key(profile_path: Path) -> str:
@@ -255,17 +345,14 @@ def delete_profile(
             print(f"提示：该 profile 的独立会话目录已保留在 {p_home}；如需一并清理可加 --purge。")
 
 
-def run_doctor(only: str = "", codex_home: Optional[Path] = None) -> int:
+def run_doctor(only: str = "", as_json: bool = False, codex_home: Optional[Path] = None) -> int:
     home = codex_home or get_codex_home()
     problems = 0
-    print("== codex-switcher doctor ==")
     try:
-        codex_bin = find_codex()
-        print(f"[OK] Codex CLI：{codex_bin}")
+        codex_bin: Optional[str] = find_codex()
     except SwitcherError:
-        print("[警告] 未找到 Codex CLI；可设置 CODEX_SWITCHER_CODEX_BIN")
+        codex_bin = None
         problems += 1
-    print(f"Codex 主目录：{home}")
 
     if only:
         validate_name(only)
@@ -275,58 +362,104 @@ def run_doctor(only: str = "", codex_home: Optional[Path] = None) -> int:
         profiles = list_profiles(home)
 
     if not profiles:
-        print("[警告] 没有任何 profile；先运行 codex-switcher create <名称>")
         problems += 1
 
+    results = []
     for name in profiles:
         target = get_profile_config_path(home, name)
-        print(f"---- profile：{name} ----")
+        issues: List[str] = []
+        hints: List[str] = []
         if not target.is_file():
-            print(f"[警告] 配置文件不存在：{target}")
+            issues.append(f"配置文件不存在：{target}")
             problems += 1
+            results.append({"name": name, "ok": False, "issues": issues, "hints": hints})
             continue
         base_url = get_toml_string(target, "base_url")
         key = resolve_profile_key(target)
         cur_model = get_toml_string(target, "model")
         catalog = get_catalog_name(target, name)
         catalog_file = home / catalog
-
         if not base_url:
-            print(f"[警告] 未配置 base_url；用 codex-switcher edit {name} 填写中转站地址")
-            problems += 1
-        else:
-            print(f"[OK] base_url：{base_url}")
-
+            issues.append(f"未配置 base_url；用 codex-switcher edit {name} 填写中转站地址")
         if is_placeholder_key(key):
-            print(f"[警告] experimental_bearer_token 为空或仍是占位符；用 codex-switcher edit {name} 填写 Key")
-            problems += 1
-        else:
-            print("[OK] 已配置 API Key")
-
+            issues.append(f"experimental_bearer_token 为空或仍是占位符；用 codex-switcher edit {name} 填写 Key")
+        model_count = 0
         if catalog_file.is_file():
             try:
                 slugs = list_profile_models(name, home)
             except SwitcherError:
                 slugs = []
-            if slugs:
-                print(f"[OK] 模型目录：{catalog_file}（{len(slugs)} 个模型）")
-                if cur_model and cur_model not in slugs:
-                    print(
-                        f"[提示] 默认模型 {cur_model} 不在模型目录中；"
-                        f"可用 codex-switcher model {name} 切换或 sync-models {name} 刷新"
-                    )
-            else:
-                print(f"[警告] 模型目录为空或无法解析：{catalog_file}；可执行 codex-switcher sync-models {name}")
-                problems += 1
+            model_count = len(slugs)
+            if not slugs:
+                issues.append(f"模型目录为空或无法解析：{catalog_file}；可执行 codex-switcher sync-models {name}")
+            elif cur_model and cur_model not in slugs:
+                hints.append(
+                    f"默认模型 {cur_model} 不在模型目录中；"
+                    f"可用 codex-switcher model {name} 切换或 sync-models {name} 刷新"
+                )
         else:
-            print(f"[警告] 模型目录不存在：{catalog_file}；可执行 codex-switcher sync-models {name}")
-            problems += 1
-
+            issues.append(f"模型目录不存在：{catalog_file}；可执行 codex-switcher sync-models {name}")
         p_home = get_profile_home(home, name)
-        if p_home.is_dir():
-            print(f"[OK] 独立会话目录：{p_home}")
-        else:
-            print(f"[提示] 独立会话目录尚未初始化（首次启动时自动创建）：{p_home}")
+        if not p_home.is_dir():
+            hints.append(f"独立会话目录尚未初始化（首次启动时自动创建）：{p_home}")
+        problems += len(issues)
+        results.append(
+            {
+                "name": name,
+                "ok": len(issues) == 0,
+                "base_url": base_url,
+                "key_ok": not is_placeholder_key(key),
+                "model": cur_model,
+                "catalog": str(catalog_file),
+                "model_count": model_count,
+                "home": str(p_home),
+                "home_initialized": p_home.is_dir(),
+                "issues": issues,
+                "hints": hints,
+            }
+        )
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": problems == 0,
+                    "problems": problems,
+                    "codex_bin": codex_bin,
+                    "codex_home": str(home),
+                    "profiles": results,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0 if problems == 0 else 1
+
+    print("== codex-switcher doctor ==")
+    if codex_bin:
+        print(f"[OK] Codex CLI：{codex_bin}")
+    else:
+        print("[警告] 未找到 Codex CLI；可设置 CODEX_SWITCHER_CODEX_BIN")
+    print(f"Codex 主目录：{home}")
+    if not profiles:
+        print("[警告] 没有任何 profile；先运行 codex-switcher create <名称>")
+    for item in results:
+        print(f"---- profile：{item['name']} ----")
+        if not item.get("base_url") and item["issues"] and "配置文件不存在" in item["issues"][0]:
+            print(f"[警告] {item['issues'][0]}")
+            continue
+        if item["base_url"]:
+            print(f"[OK] base_url：{item['base_url']}")
+        if item["key_ok"]:
+            print("[OK] 已配置 API Key")
+        if item["model_count"] > 0:
+            print(f"[OK] 模型目录：{item['catalog']}（{item['model_count']} 个模型）")
+        for issue in item["issues"]:
+            print(f"[警告] {issue}")
+        if item["home_initialized"]:
+            print(f"[OK] 独立会话目录：{item['home']}")
+        for hint in item["hints"]:
+            print(f"[提示] {hint}")
 
     if problems == 0:
         print("全部检查通过。")
