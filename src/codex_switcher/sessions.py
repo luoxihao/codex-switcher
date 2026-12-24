@@ -565,6 +565,22 @@ def transfer_session(
 
     write_text_atomic(dst_path, "".join(out_lines), mode=0o600)
 
+    # If the target profile already indexed this thread in state_5.sqlite with an old provider
+    # (e.g. lowercase "openai"), update it so resume routes to the target provider.
+    state_db = dst_root.parent / "state_5.sqlite"
+    if state_db.is_file():
+        try:
+            import sqlite3
+
+            with sqlite3.connect(str(state_db), timeout=3) as conn:
+                conn.execute(
+                    "UPDATE threads SET model_provider = ? WHERE id = ?",
+                    (target_provider, sid),
+                )
+                conn.commit()
+        except Exception:
+            pass
+
     src_name = src_path.with_name(src_path.name + ".name")
     dst_name = dst_path.with_name(dst_path.name + ".name")
     if src_name.is_file():

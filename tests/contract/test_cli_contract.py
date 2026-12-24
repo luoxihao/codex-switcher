@@ -377,6 +377,14 @@ class CliContractTests(unittest.TestCase):
         self.assertTrue((expected_home / "skills").exists())
         self.assertTrue((expected_home / "AGENTS.md").exists())
         self.assertTrue((expected_home / "demo-models.json").exists())
+        # Third-party profile with its own API key must NOT link official auth.json
+        (self.codex_home / "auth.json").write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+        stale_auth = expected_home / "auth.json"
+        if os.name != "nt" and not stale_auth.exists():
+            os.symlink(str(self.codex_home / "auth.json"), str(stale_auth))
+        self.run_cli("demo", "--version")
+        self.assertFalse(stale_auth.exists())
+        self.assertTrue((self.codex_home / "auth.json").is_file())
 
         # Preserve [projects.*] added to isolated config.toml
         cfg_file = expected_home / "config.toml"
@@ -642,6 +650,58 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(r_pt.returncode, 0, r_pt.stderr)
         info = json.loads(self.log_file.read_text(encoding="utf-8"))
         self.assertEqual(info["args"], ["--help"])
+
+    def test_openai_provider_conflict_doctor_hint_and_move_isolation(self):
+        import sqlite3
+
+        # Simulate legacy profile matching user's codex-5288 config
+        p_file = self.codex_home / "legacy5288.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "legacy5288-models.json"\n\n'
+            "[model_providers.OpenAI]\n"
+            'name = "OpenAI"\n'
+            f'base_url = "{self.base_url}"\n'
+            'wire_api = "responses"\n'
+            "requires_openai_auth = true\n"
+            'experimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        (self.codex_home / "legacy5288-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test"}]}),
+            encoding="utf-8",
+        )
+        (self.codex_home / "auth.json").write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+
+        # doctor warns about OpenAI + requires_openai_auth=true
+        r_doc = self.run_cli("doctor", "legacy5288", "--json")
+        self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+        hints = json.loads(r_doc.stdout)["profiles"][0]["hints"]
+        self.assertTrue(any("requires_openai_auth" in h for h in hints), hints)
+
+        # Pre-seed target state_5.sqlite with lowercase 'openai'
+        sid = "019fabc1-9999-8888-7777-666655554444"
+        src = self.write_session(self.codex_home, sid, provider="openai", topic="官方搬迁测试")
+        p_home = self.codex_home / "profiles" / "legacy5288"
+        p_home.mkdir(parents=True)
+        db = p_home / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
+            conn.execute("INSERT INTO threads (id, model_provider) VALUES (?, ?)", (sid, "openai"))
+            conn.commit()
+
+        r_mv = self.run_cli("sessions", "move", sid, "legacy5288")
+        self.assertEqual(r_mv.returncode, 0, r_mv.stderr + r_mv.stdout)
+        self.assertFalse(src.exists())
+        self.assertFalse((p_home / "auth.json").exists())
+        synced_cfg = (p_home / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("requires_openai_auth = false", synced_cfg)
+        moved = p_home / "sessions" / "2026" / "08" / "24" / src.name
+        self.assertIn('"model_provider": "OpenAI"', moved.read_text(encoding="utf-8"))
+        with sqlite3.connect(str(db)) as conn:
+            row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row[0], "OpenAI")
 
 
 if __name__ == "__main__":

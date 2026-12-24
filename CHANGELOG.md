@@ -1,5 +1,16 @@
 # Changelog
 
+## v4.2.1 — 2026-12-24
+
+### Fixed / 修复
+- **第三方独立目录不再软链官方 `auth.json`**：防止 `model_provider = "OpenAI"` 且 `requires_openai_auth = true` 的中转站被 Codex 误走 ChatGPT 官方 OAuth（含自动清理旧版遗留软链，绝不触碰主目录 `~/.codex/auth.json`）。
+- **同步独立配置时自动改写 `requires_openai_auth = false`**：解决 Codex TUI 在无 `auth.json` 时弹出官方登录框的问题；新建模板默认改为 `requires_openai_auth = false`。
+- **迁移会话时同步更新 `state_5.sqlite`**：当目标独立目录已索引旧的 `model_provider`（如小写 `openai`）时自动更新为目标 provider，避免 `resume` 误打到 `api.openai.com` 报 `401`。
+- **旧 `app-server` 守护进程告警与 `doctor` 冲突提示**：认证配置变动且检测到后台 `daemon.pid` 仍存活时打印 PID 提示；`doctor` 主动提示 `OpenAI` + `requires_openai_auth = true` 潜在冲突。
+- 补齐上述场景的单元与契约回归测试（含 `env_key`、行内注释与 `sessions move` 端到端用例）。
+
+---
+
 ## v4.2.0 — 2026-12-24
 
 ### Added / 新增

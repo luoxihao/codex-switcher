@@ -268,7 +268,7 @@ def create_profile(name: str, codex_home: Optional[Path] = None) -> Path:
         f'name = "{name}"\n'
         'base_url = "https://你的中转站/v1"\n'
         'wire_api = "responses"\n'
-        "requires_openai_auth = true\n"
+        "requires_openai_auth = false\n"
         'experimental_bearer_token = "<你的Key>"\n'
     )
     write_text_atomic(target, content, mode=0o600)
@@ -377,12 +377,19 @@ def run_doctor(only: str = "", as_json: bool = False, codex_home: Optional[Path]
         base_url = get_toml_string(target, "base_url")
         key = resolve_profile_key(target)
         cur_model = get_toml_string(target, "model")
+        cur_provider = get_toml_string(target, "model_provider")
+        req_openai_auth = get_toml_string(target, "requires_openai_auth").lower() == "true"
         catalog = get_catalog_name(target, name)
         catalog_file = home / catalog
         if not base_url:
             issues.append(f"未配置 base_url；用 codex-switcher edit {name} 填写中转站地址")
         if is_placeholder_key(key):
             issues.append(f"experimental_bearer_token 为空或仍是占位符；用 codex-switcher edit {name} 填写 Key")
+        if cur_provider.lower() == "openai" and req_openai_auth:
+            hints.append(
+                f"model_provider=\"{cur_provider}\" 且 requires_openai_auth=true 容易与官方 OpenAI 认证冲突；"
+                "建议改为 requires_openai_auth = false 或使用独立 provider 名。"
+            )
         model_count = 0
         if catalog_file.is_file():
             try:
