@@ -6,7 +6,7 @@
 
 - **按 Profile 隔离会话**：每个第三方 Profile 默认使用独立 `CODEX_HOME`（`~/.codex/profiles/<名称>`），Codex 左侧栏只显示当前供应商的会话；CLI 与 VS Code 共用同一 Profile 会话，且自动软链共享 `skills`、`rules`、`AGENTS.md`、`plugins` 与 `auth.json`。
 - 按中转站当前 `/models` 列表增删 Profile 模型目录，未知模型自动生成兼容条目，`/model` 可直接切换仍受支持的模型；支持 `sync-models --all` 一键同步全部配置。
-- 提供 `create` / `edit` / `delete [--purge]` / `list [--json]`、模型同步与切换（`model`）、实测连通性（`test [--all-models]`）、环境诊断（`doctor`）、跨 Profile 会话管理（`sessions [--profile]` / `copy` / `move` / `remove` / `rename` / `stats`）、shell 补全、VS Code 集成和强制返回官方。
+- 提供 `create` / `edit` / `delete [--purge]` / `list [--json]` / `show [--json]`、模型同步与切换（`model`）、双协议连通性探测与自动修复（`test [--all-models] [--fix] [--json]`）、环境诊断（`doctor [--json]`）、跨 Profile 会话管理（`sessions [--profile] [--search] [--json]` / `organize [--apply]` / `copy` / `move` / `remove` / `rename` / `stats [--json]`）、shell 补全、VS Code 集成和强制返回官方。
 - API Key 持久保存在本机 Profile TOML，不依赖临时环境变量。
 
 ## 支持平台
@@ -53,15 +53,19 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ```sh
 codex-switcher list
-codex-switcher test                      # 实测全部中转站 /models 与默认模型连通性
+codex-switcher show my-api               # 查看 profile 详情（API Key 自动脱敏）
+codex-switcher test                      # 双协议探测 /responses 与 /chat/completions
+codex-switcher test my-api --fix         # 默认模型不可用时自动切换到最快可用 /responses 模型
 codex-switcher test my-api --all-models  # 并发测试该中转站所有模型
 codex-switcher sessions                  # 列出所有 profile 的会话
+codex-switcher sessions --search 网关    # 按主题 / 目录 / ID / Provider 关键词搜索
 codex-switcher sessions --profile my-api # 只看指定 profile 的会话
+codex-switcher sessions organize         # 预览旧第三方会话归位与重复清理（加 --apply 执行）
 codex-switcher sessions copy <会话ID> my-api
 codex-switcher sessions rm <会话ID>
 codex-switcher sessions rename <会话ID> 新主题
-codex-switcher stats
-codex-switcher doctor
+codex-switcher stats [--json]
+codex-switcher doctor [--json]
 codex-switcher completion bash
 codex-switcher create my-api
 codex-switcher edit my-api

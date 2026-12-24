@@ -12,9 +12,15 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from codex_switcher.catalog import merge_model_catalog  # noqa: E402
 from codex_switcher.homes import sync_profile_config  # noqa: E402
-from codex_switcher.profiles import create_profile, is_placeholder_key, validate_name  # noqa: E402
+from codex_switcher.http_client import short_error_message  # noqa: E402
+from codex_switcher.profiles import create_profile, is_placeholder_key, mask_secret, validate_name  # noqa: E402
 from codex_switcher.errors import SwitcherError  # noqa: E402
-from codex_switcher.sessions import format_topic, read_topic  # noqa: E402
+from codex_switcher.sessions import (  # noqa: E402
+    filter_sessions,
+    format_topic,
+    plan_organize_sessions,
+    read_topic,
+)
 from codex_switcher.toml_edit import (  # noqa: E402
     _parse_toml_fallback,
     get_toml_string,
@@ -161,6 +167,51 @@ class CoreLogicTests(unittest.TestCase):
         self.assertEqual(format_topic(read_topic(s)), "hello world")
         s.with_name("s.jsonl.name").write_text("custom title\n", encoding="utf-8")
         self.assertEqual(format_topic(read_topic(s)), "custom title")
+
+    def test_mask_secret_and_short_error_message(self):
+        self.assertEqual(mask_secret(""), "（未设置）")
+        self.assertIn("占位符", mask_secret("<你的Key>"))
+        self.assertEqual(mask_secret("sk-0123456789abcdef"), "sk-012***cdef")
+        err_json = json.dumps({"error": {"code": "denied", "message": "no access"}})
+        self.assertEqual(short_error_message(err_json), "denied: no access")
+
+    def test_filter_and_plan_organize_sessions(self):
+        # Create a profile whose model_provider matches legacy sessions in official
+        create_profile("opencode", self.tmp)
+        sid_dup = "019fabc1-0000-0000-0000-000000000001"
+        sid_move = "019fabc1-0000-0000-0000-000000000002"
+        sid_official = "019fabc1-0000-0000-0000-000000000003"
+
+        def write_s(base, sid, prov, topic, extra_pad=""):
+            d = base / "sessions" / "2026" / "12" / "24"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"rollout-2026-12-24-{sid}.jsonl"
+            f.write_text(
+                json.dumps({"type": "session_meta", "payload": {"session_id": sid, "model_provider": prov, "timestamp": "2026-12-24T01:00:00Z"}})
+                + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": topic + extra_pad}})
+                + "\n",
+                encoding="utf-8",
+            )
+            return f
+
+        write_s(self.tmp, sid_dup, "opencode", "dup small")
+        write_s(self.tmp / "profiles" / "opencode", sid_dup, "opencode", "dup large", extra_pad="x" * 200)
+        write_s(self.tmp, sid_move, "opencode", "needs move")
+        write_s(self.tmp, sid_official, "openai", "stay official")
+
+        plan = plan_organize_sessions(self.tmp)
+        self.assertEqual(len(plan["dedup"]), 1)
+        self.assertEqual(plan["dedup"][0]["remove_profile"], "official")
+        self.assertEqual(plan["dedup"][0]["keep_profile"], "opencode")
+        self.assertEqual([m["sid"] for m in plan["move"]], [sid_move])
+
+        rows = [
+            {"topic": "网关调试", "sid": "1", "cwd": "/repo", "provider": "loctek", "profile": "loctek"},
+            {"topic": "hello", "sid": "2", "cwd": "/other", "provider": "openai", "profile": "official"},
+        ]
+        self.assertEqual([r["sid"] for r in filter_sessions(rows, "网关")], ["1"])
+        self.assertEqual([r["sid"] for r in filter_sessions(rows, "OFFICIAL")], ["2"])
 
 
 if __name__ == "__main__":

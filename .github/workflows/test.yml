@@ -3,7 +3,7 @@ name: test
 on:
   pull_request:
   push:
-    branches: [develop, main, "refactor/**"]
+    branches: [develop, main, "refactor/**", "feat/**"]
 
 jobs:
   unit-and-contract:
