@@ -244,6 +244,32 @@ class CoreLogicTests(unittest.TestCase):
         self.assertEqual([r["sid"] for r in filter_sessions(rows, "网关")], ["1"])
         self.assertEqual([r["sid"] for r in filter_sessions(rows, "OFFICIAL")], ["2"])
 
+    def test_transfer_session_updates_existing_state_db_provider(self):
+        import sqlite3
+        from codex_switcher.sessions import transfer_session
+
+        create_profile("relay", self.tmp)
+        sid = "019fabc1-0000-0000-0000-000000000099"
+        sdir = self.tmp / "sessions" / "2026" / "12" / "24"
+        sdir.mkdir(parents=True)
+        (sdir / f"rollout-2026-12-24-{sid}.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"session_id": sid, "model_provider": "openai", "timestamp": "2026-12-24T01:00:00Z"}})
+            + "\n",
+            encoding="utf-8",
+        )
+        p_home = self.tmp / "profiles" / "relay"
+        p_home.mkdir(parents=True)
+        db = p_home / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
+            conn.execute("INSERT INTO threads (id, model_provider) VALUES (?, ?)", (sid, "openai"))
+            conn.commit()
+
+        transfer_session("copy", sid, "relay", self.tmp, quiet=True)
+        with sqlite3.connect(str(db)) as conn:
+            row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row[0], "relay")
+
     def test_bilingual_help_covers_all_commands_and_aliases(self):
         self.assertIn("用法 / Usage", MAIN_HELP)
         for topic in HELP_TOPICS:
