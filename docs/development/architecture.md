@@ -15,13 +15,14 @@
 │   ├── __main__.py                   # python -m codex_switcher 入口
 │   ├── cli.py                        # 手写命令分发（原样透传 Codex 参数）
 │   ├── errors.py                     # SwitcherError 与原子写入
+│   ├── http_client.py                # 零依赖公共 HTTP 请求与错误提取
 │   ├── paths.py                      # 路径、Codex/VS Code 发现与跨平台链接
 │   ├── toml_edit.py                  # TOML 解析（3.11+ tomllib / 低版本内置解析）与保留注释改写
-│   ├── profiles.py                   # create / edit / delete / list / model / doctor
+│   ├── profiles.py                   # create / edit / delete / list / show / model / doctor
 │   ├── homes.py                      # 独立 CODEX_HOME 初始化与 [projects.*]/[tui.*] 保留
 │   ├── catalog.py                    # /models 同步与模型目录合并
-│   ├── sessions.py                   # 跨 Profile 会话扫描、迁移、重命名、删除与统计
-│   ├── probe.py                      # test 连通性实测
+│   ├── sessions.py                   # 跨 Profile 会话扫描、搜索、归位去重、迁移与统计
+│   ├── probe.py                      # test 双协议探测与 --fix 自动修复默认模型
 │   ├── launch.py                     # 启动 Codex（Unix exec 替换进程）与 VS Code
 │   └── completion.py                 # 动态补全候选与补全脚本输出
 ├── platforms/

@@ -39,6 +39,7 @@ class MockRelayHandler(BaseHTTPRequestHandler):
         ]
     }
     fail_model = "bad-model"
+    chat_only_model = "chat-only-model"
 
     def log_message(self, format, *args):  # noqa: A002
         return
@@ -61,10 +62,17 @@ class MockRelayHandler(BaseHTTPRequestHandler):
         except Exception:
             body = {}
         if self.path.endswith("/responses"):
-            if body.get("model") == self.fail_model:
-                self._send_json(403, {"error": {"code": "key_model_access_denied", "message": "denied"}})
+            if body.get("model") in (self.fail_model, self.chat_only_model):
+                code = 500 if body.get("model") == self.chat_only_model else 403
+                self._send_json(code, {"error": {"code": "key_model_access_denied", "message": "denied"}})
                 return
             self._send_json(200, {"id": "resp_test", "output_text": "OK"})
+            return
+        if self.path.endswith("/chat/completions"):
+            if body.get("model") == self.chat_only_model:
+                self._send_json(200, {"id": "chat_test", "choices": [{"message": {"content": "OK"}}]})
+                return
+            self._send_json(403, {"error": {"code": "denied", "message": "denied"}})
             return
         self._send_json(404, {"error": {"message": "not found"}})
 
@@ -491,6 +499,103 @@ class CliContractTests(unittest.TestCase):
             r = self.run_cli("completion", sh_name)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn(marker, r.stdout)
+
+    def test_show_dual_probe_fix_and_json_outputs(self):
+        self.write_profile("relay", model="chat-only-model", key="sk-secretkey123456")
+        (self.codex_home / "relay-models.json").write_text(
+            json.dumps({"models": [{"slug": "chat-only-model"}, {"slug": "gpt-test"}]}),
+            encoding="utf-8",
+        )
+
+        # show masks API key
+        r_show = self.run_cli("show", "relay")
+        self.assertEqual(r_show.returncode, 0, r_show.stderr + r_show.stdout)
+        self.assertIn("sk-sec***3456", r_show.stdout)
+        self.assertNotIn("sk-secretkey123456", r_show.stdout)
+
+        r_show_j = self.run_cli("show", "relay", "--json")
+        self.assertEqual(r_show_j.returncode, 0, r_show_j.stderr)
+        show_data = json.loads(r_show_j.stdout)
+        self.assertEqual(show_data["model"], "chat-only-model")
+        self.assertEqual(show_data["key_masked"], "sk-sec***3456")
+
+        # doctor --json
+        r_doc_j = self.run_cli("doctor", "relay", "--json")
+        self.assertEqual(r_doc_j.returncode, 0, r_doc_j.stderr)
+        self.assertTrue(json.loads(r_doc_j.stdout)["ok"])
+
+        # test detects chat-only model without --fix
+        r_t = self.run_cli("test", "relay")
+        self.assertNotEqual(r_t.returncode, 0)
+        self.assertIn("仅支持 /chat/completions", r_t.stdout)
+
+        # test --fix --json switches default model to working /responses model
+        r_fix = self.run_cli("test", "relay", "--fix", "--json")
+        self.assertEqual(r_fix.returncode, 0, r_fix.stderr + r_fix.stdout)
+        fix_data = json.loads(r_fix.stdout)
+        self.assertTrue(fix_data["ok"])
+        self.assertEqual(fix_data["profiles"][0]["fixed_to"], "gpt-test")
+        self.assertIn('model = "gpt-test"', (self.codex_home / "relay.config.toml").read_text(encoding="utf-8"))
+        # Catalog entry must NOT be deleted
+        cat = json.loads((self.codex_home / "relay-models.json").read_text(encoding="utf-8"))
+        self.assertEqual({m["slug"] for m in cat["models"]}, {"chat-only-model", "gpt-test"})
+
+    def test_sessions_search_organize_and_json(self):
+        self.write_profile("opencode")
+        sid_dup = "019fabc1-aaaa-bbbb-cccc-000000000001"
+        sid_move = "019fabc1-aaaa-bbbb-cccc-000000000002"
+        src_dup = self.write_session(self.codex_home, sid_dup, provider="opencode", topic="重复短会话")
+        self.write_session(
+            self.codex_home / "profiles" / "opencode",
+            sid_dup,
+            provider="opencode",
+            topic="重复长会话" + "X" * 200,
+        )
+        src_move = self.write_session(self.codex_home, sid_move, provider="opencode", topic="网关排查")
+
+        # --search & --json
+        r_s = self.run_cli("sessions", "--search", "网关", "--json")
+        self.assertEqual(r_s.returncode, 0, r_s.stderr)
+        found = json.loads(r_s.stdout)
+        self.assertEqual([x["session_id"] for x in found], [sid_move])
+
+        # stats --json
+        r_st = self.run_cli("stats", "--json")
+        self.assertEqual(r_st.returncode, 0, r_st.stderr)
+        self.assertEqual(json.loads(r_st.stdout)["total_sessions"], 3)
+
+        # organize dry-run does NOT modify disk
+        r_dry = self.run_cli("sessions", "organize", "--json")
+        self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+        dry = json.loads(r_dry.stdout)
+        self.assertFalse(dry["applied"])
+        self.assertEqual(len(dry["dedup"]), 1)
+        self.assertEqual(len(dry["move"]), 1)
+        self.assertTrue(src_dup.exists())
+        self.assertTrue(src_move.exists())
+
+        # organize --apply --json executes cleanly and outputs pure JSON
+        r_app = self.run_cli("sessions", "organize", "--apply", "--json")
+        self.assertEqual(r_app.returncode, 0, r_app.stderr + r_app.stdout)
+        applied = json.loads(r_app.stdout)
+        self.assertTrue(applied["applied"])
+        self.assertEqual(applied["removed_duplicates"], 1)
+        self.assertEqual(applied["moved_sessions"], 1)
+        self.assertFalse(src_dup.exists())
+        self.assertFalse(src_move.exists())
+        self.assertEqual(len(json.loads(self.run_cli("sessions", "--profile", "opencode", "--json").stdout)), 2)
+
+        # completion check for new commands/flags
+        for args, expected in [
+            ((), "show"),
+            (("sessions", "o"), "organize"),
+            (("sessions", "organize", "--a"), "--apply"),
+            (("test", "--f"), "--fix"),
+            (("doctor", "--j"), "--json"),
+        ]:
+            rc = self.run_cli("__complete", *args)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn(expected, rc.stdout)
 
 
 if __name__ == "__main__":

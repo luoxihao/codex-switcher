@@ -7,11 +7,10 @@ from pathlib import Path
 import shutil
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
-import urllib.error
-import urllib.request
 
 from .errors import SwitcherError, write_text_atomic
 from .homes import refresh_profile_catalog_link
+from .http_client import http_request
 from .paths import bundled_deepseek_catalog, find_codex, get_codex_home, get_profile_config_path
 from .profiles import (
     is_official_alias,
@@ -76,33 +75,18 @@ def _generated_entry(slug: str, candidates: List[Dict[str, Any]]) -> Dict[str, A
 def fetch_remote_models(base_url: str, api_key: str, timeout: int = 20) -> List[str]:
     models_url = base_url.rstrip("/") + "/models"
     print(f"正在查询模型列表：{models_url}")
-    req = urllib.request.Request(
-        models_url,
-        method="GET",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Accept": "application/json",
-            "User-Agent": "codex-switcher/4.0",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            status = resp.status
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        status = exc.code
+    ok, status, _ms, raw = http_request("GET", models_url, api_key, timeout=timeout)
+    if not ok:
+        if status == 0:
+            raise SwitcherError(f"无法连接 {models_url}（{raw}）。")
         msg = f"查询 {models_url} 失败（HTTP {status}）。"
         if status == 404:
             msg += "\n  该中转站未实现 GET /models；本工具要求中转站支持 OpenAI 兼容的 /models 接口。"
         elif status in (401, 403):
             msg += "\n  中转站拒绝访问：Key 无效或没有权限，请检查 experimental_bearer_token。"
         msg += "\n  可向中转站确认支持的模型列表后手工配置模型目录。"
-        raise SwitcherError(msg) from exc
-    except Exception as exc:
-        raise SwitcherError(f"无法连接 {models_url}（{type(exc).__name__}: {exc}）。") from exc
+        raise SwitcherError(msg)
 
-    if status != 200:
-        raise SwitcherError(f"查询 {models_url} 失败（HTTP {status}）。")
     if not raw.strip():
         raise SwitcherError(f"{models_url} 返回空响应。")
 

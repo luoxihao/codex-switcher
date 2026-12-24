@@ -2,7 +2,7 @@
 
 import os
 import sys
-from typing import List
+from typing import List, Optional
 
 from . import __version__
 from .catalog import sync_all_models, sync_models
@@ -22,10 +22,12 @@ from .profiles import (
     reject_reserved_name,
     run_doctor,
     set_profile_model,
+    show_profile,
     validate_name,
 )
 from .sessions import (
     list_sessions_output,
+    organize_sessions,
     print_stats,
     remove_session,
     rename_session,
@@ -34,25 +36,29 @@ from .sessions import (
 from .toml_edit import get_toml_string
 
 USAGE = """用法：
-  codex-switcher                                   交互选择 profile 并启动 Codex
-  codex-switcher official                          使用默认/官方配置启动 Codex
-  codex-switcher <名称> [--shared] [Codex参数...]   在独立会话空间启动指定 profile
-  codex-switcher vscode <名称> [--isolated]        带指定供应商独立环境启动 VS Code Codex
-  codex-switcher list [--json]                     列出已有 profile（--json 输出机器可读格式）
-  codex-switcher sessions [--profile <名称>]       列出全部（或指定 profile 的）会话
-  codex-switcher sessions copy <ID> <目标profile>  复制会话到另一个 profile（保留原会话）
-  codex-switcher sessions move <ID> <目标profile>  移动会话到另一个 profile
-  codex-switcher sessions remove <ID>              删除指定会话（rm 亦可，删除前确认）
-  codex-switcher sessions rename <ID> [主题]       重命名会话（主题留空则清除自定义名）
-  codex-switcher stats                             统计全部会话（按 Profile 与 Provider 分组）
-  codex-switcher test [名称] [--all-models]        实测中转站 /models 与 /responses 连通性
-  codex-switcher create <名称>                     创建新的 profile（干净模板，不会复制主配置）
-  codex-switcher edit <名称>                       用编辑器打开对应 TOML，退出后自动同步模型
-  codex-switcher sync-models <名称|--all>          查询 <base_url>/models 并同步模型目录
-  codex-switcher model <名称> [模型名]             查看/切换 profile 的默认模型
-  codex-switcher doctor [名称]                     诊断 Codex 与 profile 环境
-  codex-switcher delete <名称> [--yes] [--purge]   删除 profile（--purge 同时清理独立会话目录）
-  codex-switcher completion <shell>                输出 bash/zsh/fish/powershell 补全脚本
+  codex-switcher                                           交互选择 profile 并启动 Codex
+  codex-switcher official                                  使用默认/官方配置启动 Codex
+  codex-switcher <名称> [--shared] [Codex参数...]           在独立会话空间启动指定 profile
+  codex-switcher vscode <名称> [--isolated]                带指定供应商独立环境启动 VS Code Codex
+  codex-switcher list [--json]                             列出已有 profile（--json 输出机器可读格式）
+  codex-switcher show <名称> [--json]                      查看 profile 详情（API Key 自动脱敏）
+  codex-switcher sessions [--profile <名称>] [--search <词>] [--json]
+                                                           列出或搜索会话（跨全部 profile）
+  codex-switcher sessions organize [--apply] [--json]      预览/执行旧第三方会话归位与重复清理
+  codex-switcher sessions copy <ID> <目标profile>          复制会话到另一个 profile（保留原会话）
+  codex-switcher sessions move <ID> <目标profile>          移动会话到另一个 profile
+  codex-switcher sessions remove <ID>                      删除指定会话（rm 亦可，删除前确认）
+  codex-switcher sessions rename <ID> [主题]               重命名会话（主题留空则清除自定义名）
+  codex-switcher stats [--json]                            统计全部会话（按 Profile 与 Provider 分组）
+  codex-switcher test [名称] [--all-models] [--fix] [--json]
+                                                           双协议探测 /responses 与 /chat/completions；--fix 自动修复默认模型
+  codex-switcher create <名称>                             创建新的 profile（干净模板，不会复制主配置）
+  codex-switcher edit <名称>                               用编辑器打开对应 TOML，退出后自动同步模型
+  codex-switcher sync-models <名称|--all>                  查询 <base_url>/models 并同步模型目录
+  codex-switcher model <名称> [模型名]                     查看/切换 profile 的默认模型
+  codex-switcher doctor [名称] [--json]                    诊断 Codex 与 profile 环境
+  codex-switcher delete <名称> [--yes] [--purge]           删除 profile（--purge 同时清理独立会话目录）
+  codex-switcher completion <shell>                        输出 bash/zsh/fish/powershell 补全脚本
 
 会话隔离说明：
   每个第三方 profile 默认使用独立 CODEX_HOME（~/.codex/profiles/<名称>），CLI 与 VS Code 共用
@@ -115,6 +121,39 @@ def _cmd_model(args: List[str]) -> int:
     return 0
 
 
+def _cmd_show(args: List[str]) -> int:
+    name = ""
+    as_json = False
+    for arg in args:
+        if arg == "--json":
+            as_json = True
+        elif arg.startswith("-"):
+            raise SwitcherError(f"show 不支持参数：{arg}")
+        elif not name:
+            name = arg
+        else:
+            raise SwitcherError("show 只能指定一个 profile 名称。")
+    if not name:
+        raise SwitcherError("请指定 profile 名称，例如：codex-switcher show deepseek")
+    show_profile(name, as_json=as_json)
+    return 0
+
+
+def _cmd_doctor(args: List[str]) -> int:
+    only = ""
+    as_json = False
+    for arg in args:
+        if arg == "--json":
+            as_json = True
+        elif arg.startswith("-"):
+            raise SwitcherError(f"doctor 不支持参数：{arg}")
+        elif not only:
+            only = arg
+        else:
+            raise SwitcherError("doctor 最多指定一个 profile 名称。")
+    return run_doctor(only=only, as_json=as_json)
+
+
 def _cmd_delete(args: List[str]) -> int:
     name = ""
     yes = False
@@ -150,12 +189,44 @@ def _cmd_sessions(args: List[str]) -> int:
     if sub in ("copy", "move"):
         transfer_session(sub, args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
         return 0
-    if sub in ("--profile", "-p"):
-        if len(args) < 2 or not args[1]:
-            raise SwitcherError("请指定 profile 名称，例如：codex-switcher sessions --profile deepseek")
-        list_sessions_output(args[1])
-        return 0
-    raise SwitcherError(f"sessions 不支持参数 '{sub}'。用法：codex-switcher sessions [--profile <名称>|copy|move|remove|rename ...]")
+    if sub == "organize":
+        apply = False
+        as_json = False
+        for arg in args[1:]:
+            if arg == "--apply":
+                apply = True
+            elif arg == "--json":
+                as_json = True
+            else:
+                raise SwitcherError(f"sessions organize 不支持参数：{arg}")
+        return organize_sessions(apply=apply, as_json=as_json)
+
+    # Listing flags: --profile/-p, --search/-s, --json
+    profile_filter: Optional[str] = None
+    search = ""
+    as_json = False
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg in ("--profile", "-p"):
+            if idx + 1 >= len(args) or not args[idx + 1]:
+                raise SwitcherError("请指定 profile 名称，例如：codex-switcher sessions --profile deepseek")
+            profile_filter = args[idx + 1]
+            idx += 2
+        elif arg in ("--search", "-s"):
+            if idx + 1 >= len(args) or not args[idx + 1]:
+                raise SwitcherError("请指定搜索关键词，例如：codex-switcher sessions --search 网关")
+            search = args[idx + 1]
+            idx += 2
+        elif arg == "--json":
+            as_json = True
+            idx += 1
+        else:
+            raise SwitcherError(
+                f"sessions 不支持参数 '{arg}'。用法：codex-switcher sessions [--profile <名称>|--search <词>|--json|organize|copy|move|remove|rename ...]"
+            )
+    list_sessions_output(profile_filter=profile_filter, search=search, as_json=as_json)
+    return 0
 
 
 def _interactive_select() -> int:
@@ -196,15 +267,22 @@ def _dispatch(argv: List[str]) -> int:
         for name in list_profiles():
             print(name)
         return 0
+    if cmd == "show":
+        return _cmd_show(rest)
     if cmd == "model":
         return _cmd_model(rest)
     if cmd == "stats":
+        if rest == ["--json"]:
+            print_stats(as_json=True)
+            return 0
+        if rest:
+            raise SwitcherError("stats 命令只支持 --json 参数。")
         print_stats()
         return 0
     if cmd == "test":
         return test_profiles(rest)
     if cmd == "doctor":
-        return run_doctor(rest[0] if rest else "")
+        return _cmd_doctor(rest)
     if cmd == "__complete":
         cands = completion_candidates(rest)
         if cands:

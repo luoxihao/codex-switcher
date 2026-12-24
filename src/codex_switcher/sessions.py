@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Tuple
 from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
-from .profiles import is_official_alias, reject_reserved_name, validate_name
+from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
 from .toml_edit import get_toml_string
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -118,9 +118,12 @@ def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> Lis
             m_date = _FOLDER_DATE_RE.search(str(p))
             folder_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else ""
             try:
-                size = p.stat().st_size
+                st = p.stat()
+                size = st.st_size
+                mtime = st.st_mtime
             except OSError:
                 size = 0
+                mtime = 0.0
             rows.append(
                 {
                     "profile": prof,
@@ -132,10 +135,26 @@ def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> Lis
                     "provider": str(provider or ""),
                     "cwd": str(cwd or ""),
                     "size": size,
+                    "mtime": mtime,
                     "topic": format_topic(topic or ""),
                 }
             )
     return rows
+
+
+def filter_sessions(rows: List[Dict], search: str = "") -> List[Dict]:
+    if not search:
+        return rows
+    needle = search.lower()
+    return [
+        r
+        for r in rows
+        if needle in r["topic"].lower()
+        or needle in r["sid"].lower()
+        or needle in r["cwd"].lower()
+        or needle in r["provider"].lower()
+        or needle in r["profile"].lower()
+    ]
 
 
 def find_session(codex_home: Path, sid: str) -> Optional[Tuple[str, Path, Path]]:
@@ -178,16 +197,39 @@ def _local_date(ts: str) -> str:
         return ts[:10] if ts else ""
 
 
-def list_sessions_output(profile_filter: Optional[str] = None, codex_home: Optional[Path] = None) -> None:
+def list_sessions_output(
+    profile_filter: Optional[str] = None,
+    search: str = "",
+    as_json: bool = False,
+    codex_home: Optional[Path] = None,
+) -> None:
     home = codex_home or get_codex_home()
-    rows = scan_sessions(home, profile_filter)
+    rows = filter_sessions(scan_sessions(home, profile_filter), search)
+    rows.sort(key=lambda r: r["sort_ts"])
+    if as_json:
+        payload = [
+            {
+                "profile": r["profile"],
+                "session_id": r["sid"],
+                "provider": r["provider"],
+                "timestamp": r["ts"],
+                "cwd": r["cwd"],
+                "size_bytes": r["size"],
+                "topic": r["topic"],
+                "path": str(r["path"]),
+            }
+            for r in rows
+        ]
+        safe_write_stdout(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return
     if not rows:
-        if profile_filter:
+        if search:
+            print(f"没有找到匹配 '{search}' 的会话。")
+        elif profile_filter:
             print(f"没有找到 profile '{profile_filter}' 的会话。")
         else:
             print(f"没有找到会话：{home / 'sessions'} 不存在或为空")
         return
-    rows.sort(key=lambda r: r["sort_ts"])
     lines = [
         "%-17s %-14s %-36s %-14s %8s  %-22s %s"
         % ("时间", "Profile", "会话 ID", "Provider", "大小", "目录", "主题")
@@ -219,36 +261,209 @@ def session_completions(codex_home: Optional[Path] = None) -> List[str]:
     return out
 
 
-def print_stats(codex_home: Optional[Path] = None) -> None:
+def print_stats(as_json: bool = False, codex_home: Optional[Path] = None) -> None:
     home = codex_home or get_codex_home()
     rows = scan_sessions(home)
-    if not rows:
-        print(f"没有找到会话：{home / 'sessions'} 不存在或为空")
-        return
-    total_size = sum(r["size"] for r in rows)
-    print(f"会话统计：{len(rows)} 个会话，{total_size / 1024 / 1024:.1f} MB")
 
-    def print_group(title: str, key: str) -> None:
+    def build_groups(key: str) -> List[Dict]:
         groups: Dict[str, Dict] = {}
         for r in rows:
             val = r[key] or "未知"
-            item = groups.setdefault(val, {"count": 0, "size": 0, "first": "", "last": ""})
+            item = groups.setdefault(val, {"name": val, "count": 0, "size_bytes": 0, "first": "", "last": ""})
             item["count"] += 1
-            item["size"] += r["size"]
+            item["size_bytes"] += r["size"]
             d = _local_date(r["ts"])
             if d:
                 if not item["first"] or d < item["first"]:
                     item["first"] = d
                 if d > item["last"]:
                     item["last"] = d
-        print(title)
-        for name in sorted(groups, key=lambda k: -groups[k]["count"]):
-            item = groups[name]
-            span = f"{item['first']} ~ {item['last']}" if item["first"] else ""
-            print(f"  {name:<16} {item['count']:3d} 个会话 {item['size'] / 1024 / 1024:8.1f} MB  {span}")
+        return sorted(groups.values(), key=lambda g: -g["count"])
 
-    print_group("按 Profile：", "profile")
-    print_group("按 Provider：", "provider")
+    total_size = sum(r["size"] for r in rows)
+    by_profile = build_groups("profile")
+    by_provider = build_groups("provider")
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "total_sessions": len(rows),
+                    "total_size_bytes": total_size,
+                    "by_profile": by_profile,
+                    "by_provider": by_provider,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+
+    if not rows:
+        print(f"没有找到会话：{home / 'sessions'} 不存在或为空")
+        return
+    print(f"会话统计：{len(rows)} 个会话，{total_size / 1024 / 1024:.1f} MB")
+
+    def render(title: str, items: List[Dict]) -> None:
+        print(title)
+        for item in items:
+            span = f"{item['first']} ~ {item['last']}" if item["first"] else ""
+            print(f"  {item['name']:<16} {item['count']:3d} 个会话 {item['size_bytes'] / 1024 / 1024:8.1f} MB  {span}")
+
+    render("按 Profile：", by_profile)
+    render("按 Provider：", by_provider)
+
+
+def _provider_to_profile_map(codex_home: Path) -> Dict[str, str]:
+    """Build unambiguous mapping from model_provider -> profile name."""
+    candidates: Dict[str, List[str]] = {}
+    for pname in list_profiles(codex_home):
+        pfile = get_profile_config_path(codex_home, pname)
+        prov = get_toml_string(pfile, "model_provider") or pname
+        candidates.setdefault(pname, []).append(pname)
+        if prov != pname:
+            candidates.setdefault(prov, []).append(pname)
+    return {k: v[0] for k, v in candidates.items() if len(set(v)) == 1}
+
+
+def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
+    """Compute dry-run migration and deduplication actions without modifying disk."""
+    rows = scan_sessions(codex_home)
+    prov_map = _provider_to_profile_map(codex_home)
+
+    # Group by session ID to find duplicates first.
+    by_sid: Dict[str, List[Dict]] = {}
+    for r in rows:
+        by_sid.setdefault(r["sid"], []).append(r)
+
+    dedup_actions: List[Dict] = []
+    surviving_paths = set()
+    for sid, items in sorted(by_sid.items()):
+        if len(items) == 1:
+            surviving_paths.add(items[0]["path"])
+            continue
+        # Keep largest file; tie-break by newest mtime, then prefer non-official profile when provider matches.
+        ranked = sorted(
+            items,
+            key=lambda r: (
+                r["size"],
+                r["mtime"],
+                1 if r["profile"] != "official" else 0,
+            ),
+            reverse=True,
+        )
+        keeper = ranked[0]
+        surviving_paths.add(keeper["path"])
+        for dup in ranked[1:]:
+            dedup_actions.append(
+                {
+                    "sid": sid,
+                    "remove_profile": dup["profile"],
+                    "remove_path": str(dup["path"]),
+                    "remove_size": dup["size"],
+                    "keep_profile": keeper["profile"],
+                    "keep_path": str(keeper["path"]),
+                    "keep_size": keeper["size"],
+                    "topic": keeper["topic"],
+                }
+            )
+
+    move_actions: List[Dict] = []
+    for r in sorted(rows, key=lambda x: x["sort_ts"]):
+        if r["path"] not in surviving_paths:
+            continue
+        if r["profile"] != "official":
+            continue
+        prov = r["provider"]
+        if not prov or prov in ("openai", "official"):
+            continue
+        target_profile = prov_map.get(prov)
+        if not target_profile:
+            continue
+        move_actions.append(
+            {
+                "sid": r["sid"],
+                "provider": prov,
+                "from_profile": "official",
+                "to_profile": target_profile,
+                "path": str(r["path"]),
+                "size": r["size"],
+                "topic": r["topic"],
+            }
+        )
+
+    return {"dedup": dedup_actions, "move": move_actions}
+
+
+def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Optional[Path] = None) -> int:
+    """Preview (default) or apply session deduplication and provider-based migration."""
+    home = codex_home or get_codex_home()
+    plan = plan_organize_sessions(home)
+    dedup = plan["dedup"]
+    moves = plan["move"]
+
+    if not apply:
+        if as_json:
+            print(json.dumps({"applied": False, "dedup": dedup, "move": moves}, ensure_ascii=False, indent=2))
+            return 0
+        if not dedup and not moves:
+            print("所有会话均已按 Profile 归位且无重复项，无需整理。")
+            return 0
+        print("== 预览模式（不会修改任何文件，加 --apply 才会执行）==")
+        if dedup:
+            print(f"计划清理 {len(dedup)} 个重复会话副本（保留更大/更新的一份）：")
+            for d in dedup:
+                print(
+                    f"  [去重] {d['sid']}  删除 {d['remove_profile']} ({d['remove_size'] // 1024}KB)"
+                    f"  保留 {d['keep_profile']} ({d['keep_size'] // 1024}KB)"
+                )
+        if moves:
+            print(f"计划归位 {len(moves)} 个旧第三方会话：")
+            for m in moves:
+                print(
+                    f"  [归位] {m['sid']}  official ({m['provider']}) -> {m['to_profile']}"
+                    f"  {m['topic']}"
+                )
+        print("\n确认无误后执行：codex-switcher sessions organize --apply")
+        return 0
+
+    removed_count = 0
+    moved_count = 0
+    for d in dedup:
+        rm_path = Path(d["remove_path"])
+        if rm_path.is_file():
+            rm_path.unlink()
+            name_file = rm_path.with_name(rm_path.name + ".name")
+            if name_file.is_file():
+                name_file.unlink()
+            removed_count += 1
+            if not as_json:
+                print(f"[已去重] {d['sid']}（删除 {d['remove_profile']}，保留 {d['keep_profile']}）")
+
+    for m in moves:
+        src_path = Path(m["path"])
+        if not src_path.is_file():
+            continue
+        transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json)
+        moved_count += 1
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "applied": True,
+                    "removed_duplicates": removed_count,
+                    "moved_sessions": moved_count,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif removed_count == 0 and moved_count == 0:
+        print("没有需要整理的会话。")
+    else:
+        print(f"整理完成：去重 {removed_count} 个，归位 {moved_count} 个。")
+    return 0
 
 
 def remove_session(sid: str, codex_home: Optional[Path] = None) -> None:
@@ -295,7 +510,13 @@ def rename_session(sid: str, topic: str = "", codex_home: Optional[Path] = None)
         print(f"已清除会话 {sid} 的自定义名称。")
 
 
-def transfer_session(mode: str, sid: str, dest: str, codex_home: Optional[Path] = None) -> None:
+def transfer_session(
+    mode: str,
+    sid: str,
+    dest: str,
+    codex_home: Optional[Path] = None,
+    quiet: bool = False,
+) -> None:
     if not sid or not dest:
         raise SwitcherError(f"用法：codex-switcher sessions {mode} <会话ID> <目标profile>")
     validate_name(dest, "目标 profile 名称")
@@ -359,5 +580,6 @@ def transfer_session(mode: str, sid: str, dest: str, codex_home: Optional[Path] 
     else:
         verb = "复制"
 
-    print(f"已将会话 {sid} 从 {src_prof} {verb}到 {dst_prof}（model_provider={target_provider}）。")
-    print(f"恢复方式：codex-switcher {dst_prof} resume {sid}")
+    if not quiet:
+        print(f"已将会话 {sid} 从 {src_prof} {verb}到 {dst_prof}（model_provider={target_provider}）。")
+        print(f"恢复方式：codex-switcher {dst_prof} resume {sid}")

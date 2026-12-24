@@ -21,17 +21,31 @@
 codex-switcher my-api --shared
 ```
 
-## 列出与筛选会话
+## 列出、搜索与 JSON 输出
 
 `codex-switcher sessions` 会自动扫描官方主目录与全部独立 Profile 目录下的会话：
 
 ```sh
 codex-switcher sessions                  # 列出全部 profile 的会话
 codex-switcher sessions --profile my-api # 只看 my-api 的会话
+codex-switcher sessions --search 网关    # 按主题、目录、ID、Provider 或 Profile 过滤
+codex-switcher sessions --json           # 输出机器可读 JSON
 codex-switcher sessions -p official      # 只看官方会话
 ```
 
 输出包含时间、所属 Profile、会话 ID、Provider、大小、所属目录和主题。
+
+## 自动归位与去重（`organize`）
+
+升级到隔离模式前留下的旧第三方会话（还在 `official` 目录下），以及跨目录重复的会话 ID，可以用 `sessions organize` 一键整理：
+
+```sh
+codex-switcher sessions organize         # 默认只预览（dry-run），不修改任何文件
+codex-switcher sessions organize --apply # 确认无误后执行归位与去重
+codex-switcher sessions organize --json  # 机器可读输出
+```
+
+去重时默认保留文件**更大**（大小相同则取**更新**）的那一份；归位时只迁移 `model_provider` 能唯一匹配到现有 Profile 的会话。
 
 ## 跨 Profile 复制 / 移动会话
 
