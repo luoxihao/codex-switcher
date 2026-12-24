@@ -107,6 +107,33 @@ class CoreLogicTests(unittest.TestCase):
         text = p.read_text(encoding="utf-8")
         self.assertIn('model_provider = "a.b"', text)
         self.assertIn('[model_providers."a.b"]', text)
+        self.assertIn("requires_openai_auth = false", text)
+
+    @unittest.skipIf(__import__("os").name == "nt", "POSIX symlink test")
+    def test_prepare_profile_home_skips_and_removes_official_auth_symlink(self):
+        import os
+        from codex_switcher.homes import prepare_profile_home
+
+        # Primary official ChatGPT auth.json
+        primary_auth = self.tmp / "auth.json"
+        primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+        p_file = self.tmp / "relay.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\nmodel = "gpt-test"\n\n'
+            '[model_providers.OpenAI]\nbase_url = "https://example.com/v1"\n'
+            'requires_openai_auth = true\nexperimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        # Simulate stale symlink from older codex-switcher version
+        p_home = self.tmp / "profiles" / "relay"
+        p_home.mkdir(parents=True)
+        stale_link = p_home / "auth.json"
+        os.symlink(str(primary_auth), str(stale_link))
+
+        prepare_profile_home(self.tmp, "relay")
+        self.assertFalse(stale_link.exists())
+        self.assertFalse(stale_link.is_symlink())
+        self.assertTrue(primary_auth.is_file())
 
     def test_sync_profile_config_preserves_projects_and_tui(self):
         src = self.tmp / "src.toml"

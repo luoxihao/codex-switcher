@@ -377,6 +377,14 @@ class CliContractTests(unittest.TestCase):
         self.assertTrue((expected_home / "skills").exists())
         self.assertTrue((expected_home / "AGENTS.md").exists())
         self.assertTrue((expected_home / "demo-models.json").exists())
+        # Third-party profile with its own API key must NOT link official auth.json
+        (self.codex_home / "auth.json").write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+        stale_auth = expected_home / "auth.json"
+        if os.name != "nt" and not stale_auth.exists():
+            os.symlink(str(self.codex_home / "auth.json"), str(stale_auth))
+        self.run_cli("demo", "--version")
+        self.assertFalse(stale_auth.exists())
+        self.assertTrue((self.codex_home / "auth.json").is_file())
 
         # Preserve [projects.*] added to isolated config.toml
         cfg_file = expected_home / "config.toml"

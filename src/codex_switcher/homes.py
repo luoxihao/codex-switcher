@@ -6,11 +6,10 @@ from typing import Optional
 
 from .errors import SwitcherError, write_text_atomic
 from .paths import get_profile_config_path, get_profile_home, is_windows, link_shared_asset
-from .profiles import get_catalog_name
+from .profiles import get_catalog_name, is_placeholder_key, resolve_profile_key
 from .toml_edit import split_sections
 
 SHARED_ASSETS = (
-    "auth.json",
     "AGENTS.md",
     "models_cache.json",
     "skills",
@@ -63,6 +62,22 @@ def sync_profile_config(src_path: Path, dst_path: Path, base_path: Optional[Path
     write_text_atomic(dst_path, "".join(out), mode=0o600)
 
 
+def _remove_stale_auth_link(codex_home: Path, p_home: Path) -> None:
+    """Unlink profiles/<name>/auth.json if it points to the primary ChatGPT auth.json.
+
+    Never touches the primary ~/.codex/auth.json file itself.
+    """
+    dst_auth = p_home / "auth.json"
+    src_auth = codex_home / "auth.json"
+    if not dst_auth.is_symlink():
+        return
+    try:
+        if os.path.realpath(str(dst_auth)) == os.path.realpath(str(src_auth)):
+            dst_auth.unlink()
+    except OSError:
+        pass
+
+
 def prepare_profile_home(codex_home: Path, name: str) -> Path:
     """Create or refresh ~/.codex/profiles/<name> with shared asset links."""
     profile_file = get_profile_config_path(codex_home, name)
@@ -87,6 +102,15 @@ def prepare_profile_home(codex_home: Path, name: str) -> Path:
 
     for asset in SHARED_ASSETS:
         link_shared_asset(codex_home / asset, p_home / asset)
+
+    # Do NOT link official ChatGPT auth.json into profiles that carry their own API key;
+    # otherwise Codex can hijack requests (especially when model_provider="OpenAI" and
+    # requires_openai_auth=true) onto chatgpt.com instead of the configured relay.
+    has_own_key = not is_placeholder_key(resolve_profile_key(profile_file))
+    if has_own_key:
+        _remove_stale_auth_link(codex_home, p_home)
+    else:
+        link_shared_asset(codex_home / "auth.json", p_home / "auth.json")
 
     return p_home
 
