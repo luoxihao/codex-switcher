@@ -29,8 +29,14 @@ try {
 
     & (Join-Path $RepoRoot 'install.ps1') -SkipCodex
     $cmdPath = Join-Path $binDir 'codex-switcher.cmd'
+    $cswPath = Join-Path $binDir 'csw.cmd'
     if (-not (Test-Path -LiteralPath $cmdPath -PathType Leaf)) { throw "missing $cmdPath" }
+    if (-not (Test-Path -LiteralPath $cswPath -PathType Leaf)) { throw "missing $cswPath" }
     if (-not (Test-Path -LiteralPath (Join-Path $libDir 'codex_switcher\__main__.py') -PathType Leaf)) { throw 'missing installed python package' }
+    $verOut = & $cmdPath --version
+    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '4\.4\.0') { throw "unexpected version output: $verOut" }
+    $cswVer = & $cswPath --version
+    if ($LASTEXITCODE -ne 0 -or ($cswVer -join '') -notmatch '4\.4\.0') { throw "unexpected csw version output: $cswVer" }
 
     $pyExe = if (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { 'python' }
     $pyArgs = if ($pyExe -eq 'py') { @('-3') } else { @() }
@@ -49,6 +55,7 @@ try {
 
     & (Join-Path $RepoRoot 'uninstall.ps1')
     if (Test-Path -LiteralPath $cmdPath) { throw 'cmd launcher not removed' }
+    if (Test-Path -LiteralPath $cswPath) { throw 'csw launcher not removed' }
     if (Test-Path -LiteralPath (Join-Path $libDir 'codex_switcher')) { throw 'python package not removed' }
     if (-not (Test-Path -LiteralPath $keepFile -PathType Leaf)) { throw 'user profile was deleted!' }
 

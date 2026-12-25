@@ -11,7 +11,7 @@ from .completion import completion_candidates, print_completion_script
 from .daemon import run_daemon_command
 from .errors import SwitcherError
 from .help_text import MAIN_HELP, get_help_text, is_help_flag
-from .launch import launch_official, launch_profile, launch_vscode
+from .launch import get_last_target, launch_last, launch_official, launch_profile, launch_vscode
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .probe import test_profiles
 from .profiles import (
@@ -19,10 +19,12 @@ from .profiles import (
     delete_profile,
     edit_profile,
     is_official_alias,
+    is_placeholder_key,
     list_profile_models,
     list_profiles,
     list_profiles_json,
     reject_reserved_name,
+    resolve_profile_key,
     run_doctor,
     set_profile_model,
     show_profile,
@@ -34,6 +36,9 @@ from .sessions import (
     print_stats,
     remove_session,
     rename_session,
+    resume_session,
+    scan_sessions,
+    show_session,
     transfer_session,
 )
 from .toml_edit import get_toml_string
@@ -181,6 +186,23 @@ def _cmd_delete(args: List[str]) -> int:
     return 0
 
 
+def _extract_profile_flag(args: List[str]):
+    profile_filter: Optional[str] = None
+    positional: List[str] = []
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg in ("--profile", "-p"):
+            if idx + 1 >= len(args) or not args[idx + 1]:
+                raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
+            profile_filter = args[idx + 1]
+            idx += 2
+        else:
+            positional.append(arg)
+            idx += 1
+    return profile_filter, positional
+
+
 def _cmd_sessions(args: List[str]) -> int:
     if not args:
         list_sessions_output()
@@ -188,20 +210,104 @@ def _cmd_sessions(args: List[str]) -> int:
     sub = args[0]
     if is_help_flag(sub):
         return _print_help(["sessions"])
+    if sub == "show":
+        if any(is_help_flag(a) for a in args[1:]):
+            return _print_help(["sessions", "show"])
+        prof_filter: Optional[str] = None
+        limit = 6
+        as_json = False
+        query = ""
+        idx = 1
+        while idx < len(args):
+            arg = args[idx]
+            if arg in ("--profile", "-p"):
+                if idx + 1 >= len(args) or not args[idx + 1]:
+                    raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
+                prof_filter = args[idx + 1]
+                idx += 2
+            elif arg in ("--limit", "-n"):
+                if idx + 1 >= len(args) or not args[idx + 1].isdigit():
+                    raise SwitcherError("请为 --limit 指定正整数，例如：--limit 10")
+                limit = int(args[idx + 1])
+                idx += 2
+            elif arg == "--json":
+                as_json = True
+                idx += 1
+            elif arg.startswith("-"):
+                raise SwitcherError(f"sessions show 不支持参数：{arg}（查看用法：csw sessions show --help）")
+            elif not query:
+                query = arg
+                idx += 1
+            else:
+                raise SwitcherError("sessions show 只能指定一个会话 ID 或前缀。")
+        show_session(query, profile_filter=prof_filter, limit=limit, as_json=as_json)
+        return 0
+    if sub == "resume":
+        sub_args = args[1:]
+        if not sub_args or is_help_flag(sub_args[0]):
+            if sub_args and is_help_flag(sub_args[0]):
+                return _print_help(["sessions", "resume"])
+            raise SwitcherError(
+                "请指定会话 ID（支持短前缀）或 --last，例如：codex-switcher sessions resume 01a2a080"
+            )
+        profile_filter: Optional[str] = None
+        use_last = False
+        query = ""
+        extra: List[str] = []
+        idx = 0
+        while idx < len(sub_args):
+            arg = sub_args[idx]
+            if arg == "--":
+                extra.extend(sub_args[idx + 1:])
+                break
+            if profile_filter is None and arg in ("--profile", "-p"):
+                if idx + 1 >= len(sub_args) or not sub_args[idx + 1]:
+                    raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
+                profile_filter = sub_args[idx + 1]
+                idx += 2
+            elif not query and arg == "--last":
+                use_last = True
+                idx += 1
+            elif not query and not use_last and is_help_flag(arg):
+                return _print_help(["sessions", "resume"])
+            elif not query and not use_last and not arg.startswith("-"):
+                query = arg
+                idx += 1
+            else:
+                extra.append(arg)
+                idx += 1
+        return resume_session(
+            query=query,
+            use_last=use_last,
+            profile_filter=profile_filter,
+            extra_args=extra,
+        )
     if sub in ("remove", "rm"):
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "remove"])
-        remove_session(args[1] if len(args) > 1 else "")
+        prof_filter, pos = _extract_profile_flag(args[1:])
+        remove_session(pos[0] if pos else "", profile_filter=prof_filter)
         return 0
     if sub == "rename":
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "rename"])
-        rename_session(args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
+        prof_filter, pos = _extract_profile_flag(args[1:])
+        rename_session(
+            pos[0] if pos else "",
+            pos[1] if len(pos) > 1 else "",
+            profile_filter=prof_filter,
+        )
         return 0
     if sub in ("copy", "move"):
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", sub])
-        transfer_session(sub, args[1] if len(args) > 1 else "", args[2] if len(args) > 2 else "")
+        prof_filter, pos = _extract_profile_flag(args[1:])
+        transfer_session(
+            sub,
+            pos[0] if pos else "",
+            pos[1] if len(pos) > 1 else "",
+            profile_filter=prof_filter,
+        )
         return 0
     if sub == "organize":
         if any(is_help_flag(a) for a in args[1:]):
@@ -248,19 +354,55 @@ def _cmd_sessions(args: List[str]) -> int:
 
 
 def _interactive_select() -> int:
-    profiles = list_profiles()
-    if not profiles:
-        raise SwitcherError("还没有 profile。先运行：codex-switcher create <名称>")
-    print("选择 Codex profile：")
-    for idx, item in enumerate(profiles, 1):
-        print(f"  {idx}) {item}")
+    home = get_codex_home()
+    profiles = list_profiles(home)
+    last_target = get_last_target(home)
+    session_counts = {}
+    for row in scan_sessions(home):
+        p = str(row["profile"])
+        session_counts[p] = session_counts.get(p, 0) + 1
+
+    entries = []
+    official_model = get_toml_string(home / "config.toml", "model") or "默认"
+    entries.append(("official", official_model, "官方账号", session_counts.get("official", 0)))
+    for name in profiles:
+        pfile = get_profile_config_path(home, name)
+        model = get_toml_string(pfile, "model") or "未设置"
+        key_state = "Key OK" if not is_placeholder_key(resolve_profile_key(pfile)) else "未配置Key"
+        entries.append((name, model, key_state, session_counts.get(name, 0)))
+
+    valid_names = {item[0] for item in entries}
+    default_target = last_target if last_target in valid_names else ""
+
+    print("选择 Codex 目标：")
+    for idx, (name, model, state, count) in enumerate(entries, 1):
+        mark = " * (上次)" if name == default_target else ""
+        print(f"  {idx}) {name:<16} model={model:<18} [{state}]  会话={count}{mark}")
+    prompt = (
+        f"编号（直接回车启动上次：{default_target}，输入 q 取消）："
+        if default_target
+        else "编号（直接回车取消）："
+    )
     try:
-        choice = input("编号：").strip()
+        choice = input(prompt).strip()
     except EOFError:
         choice = ""
-    if not choice.isdigit() or not (1 <= int(choice) <= len(profiles)):
+    if choice.lower() in ("q", "quit"):
+        print("已取消。")
+        return 0
+    if not choice:
+        if default_target:
+            if default_target == "official":
+                return launch_official([], home)
+            return launch_profile(default_target, [], home)
+        print("已取消。")
+        return 0
+    if not choice.isdigit() or not (1 <= int(choice) <= len(entries)):
         raise SwitcherError("无效选择。")
-    return launch_profile(profiles[int(choice) - 1], [])
+    selected = entries[int(choice) - 1][0]
+    if selected == "official":
+        return launch_official([], home)
+    return launch_profile(selected, [], home)
 
 
 def _dispatch(argv: List[str]) -> int:
@@ -381,6 +523,10 @@ def _dispatch(argv: List[str]) -> int:
         if rest == ["-h"] or rest == ["--help"]:
             return _print_help(["official"])
         return launch_official(rest)
+    if cmd in ("last", "-"):
+        if rest == ["-h"] or rest == ["--help"]:
+            return _print_help(["last"])
+        return launch_last(rest)
     if cmd.startswith("-"):
         raise SwitcherError("请先指定 profile 名称；使用 codex-switcher --help 查看用法。")
     # Keep `<profile> --help` passing straight through to Codex CLI.

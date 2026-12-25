@@ -30,6 +30,7 @@ TOP_LEVEL_COMMANDS = (
     "default",
     "reset",
     "restore",
+    "last",
     "help",
     "version",
     "completion",
@@ -46,13 +47,13 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return list(TOP_LEVEL_COMMANDS) + list_profiles(home)
 
     first = words[0]
-    if first in ("create", "official", "default", "reset", "restore", "version", "__complete"):
+    if first in ("create", "official", "default", "reset", "restore", "last", "version", "__complete"):
         return []
     if first == "help":
         if len(words) == 2:
             return list(HELP_TOPICS)
         if len(words) == 3 and words[1] == "sessions":
-            return ["organize", "copy", "move", "rename", "remove", "rm"]
+            return ["show", "resume", "organize", "copy", "move", "rename", "remove", "rm"]
         if len(words) == 3 and words[1] == "import":
             return ["cc-switch"]
         return []
@@ -119,16 +120,22 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return []
     if first == "sessions":
         if len(words) == 2:
-            return ["remove", "rm", "rename", "copy", "move", "organize", "--profile", "--search", "--json"]
+            return ["show", "resume", "remove", "rm", "rename", "copy", "move", "organize", "--profile", "--search", "--json"]
         if len(words) == 3:
+            if words[1] == "show":
+                return ["--profile", "--limit", "--json"] + session_completions(home)
+            if words[1] == "resume":
+                return ["--last", "--profile"] + session_completions(home)
             if words[1] in ("remove", "rm", "rename", "copy", "move"):
-                return session_completions(home)
+                return ["--profile"] + session_completions(home)
             if words[1] == "organize":
                 return ["--apply", "--json"]
             if words[1] in ("--profile", "-p"):
                 return ["official"] + list_profiles(home)
         if len(words) == 4:
             if words[1] in ("copy", "move"):
+                return ["official"] + list_profiles(home)
+            if words[1] in ("resume", "show") and words[2] in ("--profile", "-p"):
                 return ["official"] + list_profiles(home)
             if words[1] == "organize":
                 return ["--apply", "--json"]

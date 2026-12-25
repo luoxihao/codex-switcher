@@ -457,23 +457,28 @@ class CliContractTests(unittest.TestCase):
         self.assertIn("按 Profile：", r_st.stdout)
         self.assertIn("按 Provider：", r_st.stdout)
 
-        r_mv = self.run_cli("sessions", "move", sid, "beta")
+        # Duplicate UUID exists in official & alpha -> move without --profile must ask for disambiguation
+        r_mv_amb = self.run_cli("sessions", "move", sid[:8], "beta")
+        self.assertNotEqual(r_mv_amb.returncode, 0)
+        self.assertIn("--profile", r_mv_amb.stderr)
+
+        r_mv = self.run_cli("sessions", "move", sid[:8], "beta", "--profile", "official")
         self.assertEqual(r_mv.returncode, 0, r_mv.stderr + r_mv.stdout)
         self.assertFalse(src.exists())
         beta_file = self.codex_home / "profiles" / "beta" / "sessions" / "2026" / "08" / "24" / src.name
         self.assertTrue(beta_file.is_file())
 
-        # Remove from alpha
-        r_rm_cancel = self.run_cli("sessions", "rm", sid, input_text="n\n")
+        # Remove from alpha using short prefix + --profile
+        r_rm_cancel = self.run_cli("sessions", "rm", sid[:8], "--profile", "alpha", input_text="n\n")
         self.assertEqual(r_rm_cancel.returncode, 0, r_rm_cancel.stderr + r_rm_cancel.stdout)
         self.assertIn("已取消", r_rm_cancel.stdout)
 
-        r_rm = self.run_cli("sessions", "rm", sid, input_text="y\n")
+        r_rm = self.run_cli("sessions", "rm", sid[:8], "--profile", "alpha", input_text="y\n")
         self.assertEqual(r_rm.returncode, 0, r_rm.stderr + r_rm.stdout)
         self.assertIn("已删除会话", r_rm.stdout)
 
-        # Clear rename on remaining copy
-        r_clr = self.run_cli("sessions", "rename", sid)
+        # Clear rename on remaining unique copy using short prefix
+        r_clr = self.run_cli("sessions", "rename", sid[:8])
         self.assertEqual(r_clr.returncode, 0, r_clr.stderr + r_clr.stdout)
         self.assertIn("已清除", r_clr.stdout)
 
@@ -820,6 +825,139 @@ class CliContractTests(unittest.TestCase):
             (("doctor", "--f"), "--fix"),
             (("daemon", "s"), "status"),
             (("import", "c"), "cc-switch"),
+        ]:
+            rc = self.run_cli("__complete", *cargs)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn(expected, rc.stdout)
+
+    def test_v44_sessions_resume_last_and_interactive_picker(self):
+        self.write_profile("alpha")
+        self.write_profile("beta")
+        for p in ("alpha", "beta"):
+            (self.codex_home / f"{p}-models.json").write_text(
+                json.dumps({"models": [{"slug": "gpt-test"}]}), encoding="utf-8"
+            )
+
+        sid_old = "01a2a001-1111-2222-3333-444455556666"
+        sid_new = "01a2a002-1111-2222-3333-444455556666"
+        f_old = self.write_session(
+            self.codex_home, sid_old, provider="openai", topic="官方旧会话", ts="2026-12-24T01:00:00.000Z"
+        )
+        f_new = self.write_session(
+            self.codex_home / "profiles" / "alpha",
+            sid_new,
+            provider="alpha",
+            topic="alpha新会话",
+            ts="2026-12-25T08:00:00.000Z",
+        )
+        st_old = f_old.stat()
+        os.utime(str(f_new), ns=(st_old.st_atime_ns, st_old.st_mtime_ns + 5_000_000_000))
+
+        # 1) sessions resume by short prefix auto-selects alpha and passes extra args
+        r_res = self.run_cli("sessions", "resume", "01a2a002", "--all")
+        self.assertEqual(r_res.returncode, 0, r_res.stderr + r_res.stdout)
+        info = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
+        self.assertEqual(info["args"], ["resume", sid_new, "--all"])
+
+        # 2) Duplicate UUID across profiles errors cleanly and --profile disambiguates
+        self.write_session(
+            self.codex_home / "profiles" / "beta",
+            sid_old,
+            provider="beta",
+            topic="beta副本",
+            ts="2026-12-24T02:00:00.000Z",
+        )
+        r_dup = self.run_cli("sessions", "resume", "01a2a001")
+        self.assertNotEqual(r_dup.returncode, 0)
+        self.assertIn("--profile", r_dup.stderr)
+
+        r_dis = self.run_cli("sessions", "resume", "01a2a001", "--profile", "official")
+        self.assertEqual(r_dis.returncode, 0, r_dis.stderr + r_dis.stdout)
+        info_off = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_off["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertIn("resume", info_off["args"])
+        self.assertIn(sid_old, info_off["args"])
+
+        # 3) sessions resume --last picks newest session across all profiles (alpha)
+        r_rl = self.run_cli("sessions", "resume", "--last")
+        self.assertEqual(r_rl.returncode, 0, r_rl.stderr + r_rl.stdout)
+        info_rl = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_rl["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
+        self.assertEqual(info_rl["args"], ["resume", sid_new])
+
+        # 4) `last` and `-` relaunch last used target (alpha) and pass through Codex args
+        r_last = self.run_cli("last", "--version")
+        self.assertEqual(r_last.returncode, 0, r_last.stderr + r_last.stdout)
+        info_last = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_last["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
+        self.assertEqual(info_last["args"], ["--version"])
+
+        r_dash = self.run_cli("-", "exec", "hi")
+        self.assertEqual(r_dash.returncode, 0, r_dash.stderr + r_dash.stdout)
+        info_dash = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(info_dash["args"], ["exec", "hi"])
+
+        # 5) No-args interactive picker shows official + profiles, Enter launches last (alpha), 'q' cancels
+        r_pick_q = self.run_cli(input_text="q\n")
+        self.assertEqual(r_pick_q.returncode, 0, r_pick_q.stderr + r_pick_q.stdout)
+        self.assertIn("official", r_pick_q.stdout)
+        self.assertIn("* (上次)", r_pick_q.stdout)
+        self.assertIn("已取消", r_pick_q.stdout)
+
+        r_pick_enter = self.run_cli(input_text="\n")
+        self.assertEqual(r_pick_enter.returncode, 0, r_pick_enter.stderr + r_pick_enter.stdout)
+        info_pe = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_pe["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
+
+        # 6) sessions show previews response_item conversations (skipping <environment_context>) & honors --limit / --json
+        sid_ri = "01a2c999-1111-2222-3333-444455556666"
+        ri_dir = self.codex_home / "profiles" / "alpha" / "sessions" / "2026" / "12" / "25"
+        ri_dir.mkdir(parents=True, exist_ok=True)
+        ri_path = ri_dir / f"rollout-2026-12-25-{sid_ri}.jsonl"
+        ri_lines = [
+            json.dumps({"type": "session_meta", "payload": {"id": sid_ri, "cwd": "/repo/app", "model_provider": "alpha", "timestamp": "2026-12-25T10:00:00Z"}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context><cwd>/repo/app</cwd></environment_context>"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "第一轮真实提问"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "第一轮助手回复"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "第二轮追问"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "最终结论回复"}]}}),
+        ]
+        ri_path.write_text("\n".join(ri_lines) + "\n", encoding="utf-8")
+
+        r_ls_ri = self.run_cli("sessions", "--profile", "alpha")
+        self.assertEqual(r_ls_ri.returncode, 0, r_ls_ri.stderr)
+        self.assertIn("第一轮真实提问", r_ls_ri.stdout)
+        self.assertNotIn("<environment_context>", r_ls_ri.stdout)
+
+        r_show = self.run_cli("sessions", "show", "01a2c999", "--limit", "2")
+        self.assertEqual(r_show.returncode, 0, r_show.stderr + r_show.stdout)
+        self.assertIn("第一轮真实提问", r_show.stdout)
+        self.assertIn("最终结论回复", r_show.stdout)
+        self.assertIn("中间省略 2 条消息", r_show.stdout)
+
+        r_show_j = self.run_cli("sessions", "show", "01a2c999", "--json")
+        self.assertEqual(r_show_j.returncode, 0, r_show_j.stderr)
+        show_payload = json.loads(r_show_j.stdout)
+        self.assertEqual(show_payload["total_messages"], 4)
+        self.assertEqual(show_payload["topic"], "第一轮真实提问")
+
+        # 7) Help & completions for v4.4 commands
+        for hargs, needle in [
+            (("last", "--help"), "codex-switcher -"),
+            (("sessions", "resume", "--help"), "--last"),
+            (("sessions", "show", "--help"), "--limit"),
+        ]:
+            rh = self.run_cli(*hargs)
+            self.assertEqual(rh.returncode, 0, f"{hargs}: {rh.stderr}")
+            self.assertIn("用法 / Usage", rh.stdout)
+            self.assertIn(needle, rh.stdout)
+
+        for cargs, expected in [
+            ((), "last"),
+            (("sessions", "s"), "show"),
+            (("sessions", "r"), "resume"),
+            (("sessions", "resume", "--l"), "--last"),
         ]:
             rc = self.run_cli("__complete", *cargs)
             self.assertEqual(rc.returncode, 0)

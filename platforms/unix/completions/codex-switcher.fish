@@ -15,3 +15,4 @@ function __codex_switcher_complete
 end
 
 complete -c codex-switcher -f -a '(__codex_switcher_complete)'
+complete -c csw -f -a '(__codex_switcher_complete)'

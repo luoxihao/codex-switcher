@@ -19,21 +19,44 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify tag matches package version and lint
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          python3 - "$TAG" <<'PY'
+          import pathlib, re, sys
+          sys.path.insert(0, "src")
+          import codex_switcher
+          tag = sys.argv[1]
+          expected = f"v{codex_switcher.__version__}"
+          if tag != expected:
+              raise SystemExit(f"Tag {tag} does not match __version__ {expected}")
+          pyproject = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
+          if not m or f"v{m.group(1)}" != tag:
+              raise SystemExit(f"Tag {tag} does not match pyproject.toml version {m.group(1) if m else None}")
+          print(f"Version check OK: {tag}")
+          PY
+          python3 -m pip install --upgrade ruff build
+          ruff check src tests
+
       - name: Run unit, contract, and Unix install tests
         run: |
           sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh
           sh platforms/unix/tests/run-tests.sh
 
-      - name: Package release archives
+      - name: Package release archives, wheel, and checksums
         run: |
           TAG="${GITHUB_REF_NAME}"
           PKG="codex-switcher-${TAG}"
           mkdir -p "dist/${PKG}"
-          cp -r README.md CHANGELOG.md install.sh uninstall.sh install.ps1 uninstall.ps1 assets docs platforms src "dist/${PKG}/"
+          cp -r README.md CHANGELOG.md pyproject.toml install.sh uninstall.sh install.ps1 uninstall.ps1 assets docs platforms src "dist/${PKG}/"
           rm -rf "dist/${PKG}/src/codex_switcher/__pycache__"
           (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}")
           (cd dist && zip -rq "${PKG}.zip" "${PKG}")
           rm -rf "dist/${PKG}"
+          python3 -m build --wheel --outdir dist
+          (cd dist && sha256sum *.tar.gz *.zip *.whl > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
 
       - name: Extract release notes for tag
         id: notes
@@ -61,3 +84,5 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.whl
+            dist/SHA256SUMS.txt

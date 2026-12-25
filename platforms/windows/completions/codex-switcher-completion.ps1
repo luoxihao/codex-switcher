@@ -1,8 +1,8 @@
-# PowerShell completion for codex-switcher
+﻿# PowerShell completion for codex-switcher
 # 安装：install.ps1 会自动在 $PROFILE 中注册本文件；手动启用：
 #   . <本文件路径>
 
-Register-ArgumentCompleter -CommandName codex-switcher -ScriptBlock {
+Register-ArgumentCompleter -CommandName @('codex-switcher', 'csw') -ScriptBlock {
     param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
     $elements = @($commandAst.CommandElements)

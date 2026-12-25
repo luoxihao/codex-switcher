@@ -14,4 +14,4 @@ _codex_switcher_complete() {
   done < <(codex-switcher __complete "${COMP_WORDS[@]:1}" 2>/dev/null)
 }
 
-complete -o bashdefault -o default -F _codex_switcher_complete codex-switcher
+complete -o bashdefault -o default -F _codex_switcher_complete codex-switcher csw

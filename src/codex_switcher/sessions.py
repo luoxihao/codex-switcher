@@ -13,18 +13,23 @@ from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
 from .sessions_store import (
+    extract_session_messages,
     filter_sessions,
     find_session,
+    find_sessions,
     format_topic,
     read_topic,
+    resolve_session,
     scan_sessions,
     session_roots,
 )
 from .toml_edit import get_toml_string
 
 __all__ = [
+    "extract_session_messages",
     "filter_sessions",
     "find_session",
+    "find_sessions",
     "format_topic",
     "list_sessions_output",
     "organize_sessions",
@@ -33,9 +38,12 @@ __all__ = [
     "read_topic",
     "remove_session",
     "rename_session",
+    "resolve_session",
+    "resume_session",
     "scan_sessions",
     "session_completions",
     "session_roots",
+    "show_session",
     "transfer_session",
 ]
 
@@ -293,7 +301,7 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
     for m in moves:
         if not Path(m["path"]).is_file():
             continue
-        transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json)
+        transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json, profile_filter="official")
         moved_count += 1
 
     if as_json:
@@ -315,17 +323,144 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
     return 0
 
 
-def remove_session(sid: str, codex_home: Optional[Path] = None) -> None:
-    if not sid:
-        raise SwitcherError("请指定要删除的会话 ID，例如：codex-switcher sessions remove <会话ID>")
+def _normalize_profile_filter(profile_filter: Optional[str]) -> Optional[str]:
+    if not profile_filter:
+        return None
+    return "official" if is_official_alias(profile_filter) else profile_filter
+
+
+def _shorten_message(text: str, max_chars: int = 220) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) > max_chars:
+        return clean[: max_chars - 3] + "..."
+    return clean
+
+
+def show_session(
+    query: str,
+    profile_filter: Optional[str] = None,
+    limit: int = 6,
+    as_json: bool = False,
+    codex_home: Optional[Path] = None,
+) -> None:
+    """Display session metadata and a preview of its conversation turns."""
+    if not query:
+        raise SwitcherError("请指定会话 ID（支持短前缀），例如：csw sessions show 01a2a080")
+    if limit <= 0:
+        raise SwitcherError("--limit 必须为正整数。")
     home = codex_home or get_codex_home()
-    hit = find_session(home, sid)
-    if not hit:
-        raise SwitcherError(f"未找到会话：{sid}")
-    prof, _, target = hit
+    row = resolve_session(home, query, profile_filter=_normalize_profile_filter(profile_filter))
+    path = Path(row["path"])
+    messages = extract_session_messages(path)
+    total = len(messages)
+
+    if total <= limit:
+        shown = list(messages)
+        omitted = 0
+        head_count = total
+    else:
+        head_count = max(1, limit // 2)
+        tail_count = limit - head_count
+        shown = messages[:head_count] + (messages[-tail_count:] if tail_count > 0 else [])
+        omitted = total - len(shown)
+
+    if as_json:
+        payload = {
+            "profile": row["profile"],
+            "session_id": row["sid"],
+            "provider": row["provider"],
+            "timestamp": row["ts"],
+            "cwd": row["cwd"],
+            "size_bytes": row["size"],
+            "topic": row["topic"],
+            "path": str(path),
+            "total_messages": total,
+            "omitted_messages": omitted,
+            "messages": shown,
+        }
+        safe_write_stdout(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return
+
+    lines = [
+        f"会话：{row['sid']}",
+        f"  Profile ：{row['profile']}",
+        f"  Provider：{row['provider'] or '未知'}",
+        f"  时间    ：{_local_time(row['ts'])}",
+        f"  大小    ：{row['size'] // 1024}KB",
+        f"  目录    ：{row['cwd'] or '未知'}",
+        f"  主题    ：{row['topic'] or '（无主题）'}",
+        f"  消息数  ：{total} 条（当前展示 {len(shown)} 条）",
+    ]
+    if not shown:
+        lines.append("\n（该会话暂无可预览的用户或助手消息）")
+    else:
+        lines.append("\n对话预览：")
+        for idx, msg in enumerate(shown):
+            if omitted > 0 and idx == head_count:
+                lines.append(f"  ... 中间省略 {omitted} 条消息（可加 --limit 20 查看更多）...")
+            tag = "[用户]" if msg["role"] == "user" else "[助手]"
+            lines.append(f"  {tag} {_shorten_message(msg['text'])}")
+    lines.append(f"\n恢复命令：csw sessions resume {str(row['sid'])[:8]}")
+    safe_write_stdout("\n".join(lines) + "\n")
+
+
+def resume_session(
+    query: str = "",
+    use_last: bool = False,
+    profile_filter: Optional[str] = None,
+    extra_args: Optional[List[str]] = None,
+    codex_home: Optional[Path] = None,
+) -> int:
+    """Locate a session across profiles (by ID/prefix or --last) and launch Codex resume."""
+    from .launch import launch_official, launch_profile
+
+    home = codex_home or get_codex_home()
+    norm_prof = _normalize_profile_filter(profile_filter)
+    if use_last:
+        rows = [
+            r
+            for r in scan_sessions(home, profile_filter=norm_prof)
+            if not str(r["profile"]).startswith("vscode:")
+        ]
+        if not rows:
+            suffix = f"（profile={norm_prof}）" if norm_prof else ""
+            raise SwitcherError(f"没有找到可恢复的会话{suffix}。")
+        row = max(rows, key=lambda r: (r["mtime"], r["sort_ts"]))
+    else:
+        if not query:
+            raise SwitcherError(
+                "请指定会话 ID（支持短前缀）或 --last，例如：codex-switcher sessions resume 01a2a080"
+            )
+        row = resolve_session(home, query, profile_filter=norm_prof)
+
+    prof = str(row["profile"])
+    full_sid = str(row["sid"])
+    if prof.startswith("vscode:"):
+        raise SwitcherError(
+            f"会话 {full_sid} 位于旧版 {prof} 目录，请先用 codex-switcher sessions move 迁移到目标 profile。"
+        )
+    print(f"正在恢复会话 {full_sid}（Profile：{prof}）...")
+    resume_args = ["resume", full_sid] + list(extra_args or [])
+    if prof == "official":
+        return launch_official(resume_args, home)
+    return launch_profile(prof, resume_args, home)
+
+
+def remove_session(
+    sid: str,
+    codex_home: Optional[Path] = None,
+    profile_filter: Optional[str] = None,
+) -> None:
+    if not sid:
+        raise SwitcherError("请指定要删除的会话 ID（支持短前缀），例如：codex-switcher sessions remove <会话ID>")
+    home = codex_home or get_codex_home()
+    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    prof = str(row["profile"])
+    full_sid = str(row["sid"])
+    target = Path(row["path"])
     topic = format_topic(read_topic(target)) or "（无主题）"
     try:
-        answer = input(f"会话 {sid}（Profile：{prof}）\n主题：{topic}\n确定删除该会话文件？[y/N] ").strip()
+        answer = input(f"会话 {full_sid}（Profile：{prof}）\n主题：{topic}\n确定删除该会话文件？[y/N] ").strip()
     except EOFError:
         answer = ""
     if answer.lower() not in ("y", "yes"):
@@ -335,28 +470,32 @@ def remove_session(sid: str, codex_home: Optional[Path] = None) -> None:
     name_file = target.with_name(target.name + ".name")
     if name_file.exists():
         name_file.unlink()
-    print(f"已删除会话：{sid}")
+    print(f"已删除会话：{full_sid}")
 
 
-def rename_session(sid: str, topic: str = "", codex_home: Optional[Path] = None) -> None:
+def rename_session(
+    sid: str,
+    topic: str = "",
+    codex_home: Optional[Path] = None,
+    profile_filter: Optional[str] = None,
+) -> None:
     if not sid:
-        raise SwitcherError("请指定会话 ID，例如：codex-switcher sessions rename <会话ID> 新主题")
+        raise SwitcherError("请指定会话 ID（支持短前缀），例如：codex-switcher sessions rename <会话ID> 新主题")
     home = codex_home or get_codex_home()
-    hit = find_session(home, sid)
-    if not hit:
-        raise SwitcherError(f"未找到会话：{sid}")
-    target = hit[2]
+    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    full_sid = str(row["sid"])
+    target = Path(row["path"])
     name_file = target.with_name(target.name + ".name")
     if topic:
         clean = " ".join(topic.replace("\t", " ").replace("\r", " ").replace("\n", " ").split())
         if not clean:
             raise SwitcherError("主题不能为空。")
         write_text_atomic(name_file, clean + "\n", mode=0o600)
-        print(f"已将会话 {sid} 重命名为：{clean}")
+        print(f"已将会话 {full_sid} 重命名为：{clean}")
     else:
         if name_file.exists():
             name_file.unlink()
-        print(f"已清除会话 {sid} 的自定义名称。")
+        print(f"已清除会话 {full_sid} 的自定义名称。")
 
 
 def transfer_session(
@@ -365,15 +504,17 @@ def transfer_session(
     dest: str,
     codex_home: Optional[Path] = None,
     quiet: bool = False,
+    profile_filter: Optional[str] = None,
 ) -> None:
     if not sid or not dest:
-        raise SwitcherError(f"用法：codex-switcher sessions {mode} <会话ID> <目标profile>")
+        raise SwitcherError(f"用法：codex-switcher sessions {mode} <会话ID> <目标profile> [--profile <源profile>]")
     validate_name(dest, "目标 profile 名称")
     home = codex_home or get_codex_home()
-    hit = find_session(home, sid)
-    if not hit:
-        raise SwitcherError(f"未找到会话：{sid}")
-    src_prof, src_root, src_path = hit
+    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    src_prof = str(row["profile"])
+    src_root = Path(row["root"])
+    src_path = Path(row["path"])
+    full_sid = str(row["sid"])
 
     if is_official_alias(dest):
         dst_prof = "official"
@@ -390,7 +531,7 @@ def transfer_session(
         target_provider = get_toml_string(dest_file, "model_provider") or dest
 
     if src_prof == dst_prof:
-        raise SwitcherError(f"会话 {sid} 已经在 {dst_prof} 中。")
+        raise SwitcherError(f"会话 {full_sid} 已经在 {dst_prof} 中。")
 
     rel = os.path.relpath(str(src_path), str(src_root))
     dst_path = dst_root / rel
@@ -420,7 +561,7 @@ def transfer_session(
             with sqlite3.connect(str(state_db), timeout=3) as conn:
                 conn.execute(
                     "UPDATE threads SET model_provider = ? WHERE id = ?",
-                    (target_provider, sid),
+                    (target_provider, full_sid),
                 )
                 conn.commit()
         except Exception:
@@ -442,5 +583,5 @@ def transfer_session(
         verb = "复制"
 
     if not quiet:
-        print(f"已将会话 {sid} 从 {src_prof} {verb}到 {dst_prof}（model_provider={target_provider}）。")
-        print(f"恢复方式：codex-switcher {dst_prof} resume {sid}")
+        print(f"已将会话 {full_sid} 从 {src_prof} {verb}到 {dst_prof}（model_provider={target_provider}）。")
+        print(f"恢复方式：codex-switcher sessions resume {full_sid[:8]}")

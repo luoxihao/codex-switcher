@@ -1,5 +1,5 @@
-#compdef codex-switcher
-# zsh completion for codex-switcher（需要已加载 compinit）
+#compdef codex-switcher csw
+# zsh completion for codex-switcher & csw（需要已加载 compinit）
 
 _codex_switcher() {
   local line cand desc
@@ -22,5 +22,5 @@ _codex_switcher() {
 }
 
 if (( $+functions[compdef] )); then
-  compdef _codex_switcher codex-switcher
+  compdef _codex_switcher codex-switcher csw
 fi

@@ -16,14 +16,18 @@ lib_dir=${CODEX_SWITCHER_LIB_DIR:-$HOME/.local/share/codex-switcher/lib}
 removed=0
 for target in \
   "$bin_dir/codex-switcher" \
+  "$bin_dir/csw" \
   "$codex_home_dir/bin/codex-switcher" \
+  "$codex_home_dir/bin/csw" \
   "$codex_home_dir/codex-switcher-package/bin/codex-switcher" \
+  "$codex_home_dir/codex-switcher-package/bin/csw" \
   "$codex_home_dir/deepseek-models.json" \
   "$HOME/.local/share/codex-switcher/completions/codex-switcher.bash" \
   "$HOME/.local/share/codex-switcher/completions/_codex-switcher.zsh" \
   "$HOME/.local/share/codex-switcher/completions/codex-switcher.fish" \
-  "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/codex-switcher.fish"; do
-  if [ -f "$target" ]; then
+  "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/codex-switcher.fish" \
+  "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/csw.fish"; do
+  if [ -f "$target" ] || [ -L "$target" ]; then
     rm -f "$target"
     removed=1
     echo "已删除：$target"

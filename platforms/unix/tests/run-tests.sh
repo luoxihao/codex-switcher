@@ -19,10 +19,12 @@ CODEX_SWITCHER_NO_PATH=1 \
 sh "$repo_root/install.sh"
 
 test -x "$bin_dir/codex-switcher"
+test -x "$bin_dir/csw"
 test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/__main__.py"
 test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
-HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '4.3.0'
+HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '4.4.0'
+HOME="$test_home" "$bin_dir/csw" --version | grep -q '4.4.0'
 
 if [ "$(uname -s)" = "Darwin" ]; then
   bash_rc="$test_home/.bash_profile"
@@ -68,13 +70,14 @@ CODEX_SWITCHER_TEST_CMD="$bin_dir/codex-switcher" \
 CODEX_SWITCHER_LIB_DIR="$test_home/.local/share/codex-switcher/lib" \
   python3 -m unittest discover -s "$repo_root/tests/contract" -v
 
-# Verify bash completion script works against the installed launcher
+# Verify bash completion script works against the installed launcher (codex-switcher & csw)
 PATH="$bin_dir:$PATH" HOME="$test_home" bash -c '
   source "$1/.local/share/codex-switcher/completions/codex-switcher.bash"
   COMP_WORDS=(codex-switcher sess)
   COMP_CWORD=1
   _codex_switcher_complete
   printf "%s\n" "${COMPREPLY[@]}" | grep -qx sessions
+  complete -p csw | grep -Fq _codex_switcher_complete
 ' bash "$test_home"
 
 # Uninstall leaves user data intact, removes launcher/lib/completions
@@ -85,6 +88,7 @@ HOME="$test_home" \
 sh "$repo_root/uninstall.sh"
 
 test ! -e "$bin_dir/codex-switcher"
+test ! -e "$bin_dir/csw" && test ! -L "$bin_dir/csw"
 test ! -e "$test_home/.local/share/codex-switcher/lib/codex_switcher"
 test ! -e "$codex_home/deepseek-models.json"
 test ! -e "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"

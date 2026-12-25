@@ -217,6 +217,114 @@ class RealCodexSmokeTests(unittest.TestCase):
             f"unexpected requests: {_MockResponsesHandler.recorded_requests}",
         )
 
+    def test_move_official_session_and_resume_hits_local_mock(self):
+        import sqlite3
+
+        primary_auth = self.codex_home / "auth.json"
+        primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+
+        p_file = self.codex_home / "relay5288.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\n'
+            'model = "gpt-5.2"\n\n'
+            "[model_providers.OpenAI]\n"
+            'name = "OpenAI"\n'
+            f'base_url = "{self.base_url}"\n'
+            'wire_api = "responses"\n'
+            "requires_openai_auth = true\n"
+            'experimental_bearer_token = "sk-relay-secret-123456"\n',
+            encoding="utf-8",
+        )
+
+        # Seed an official session plus a stale lowercase 'openai' row in target state_5.sqlite
+        sid = "019fabc1-1234-7000-8000-abcdef123456"
+        sdir = self.codex_home / "sessions" / "2026" / "12" / "25"
+        sdir.mkdir(parents=True)
+        src_session = sdir / f"rollout-2026-12-25T00-00-00-{sid}.jsonl"
+        src_session.write_text(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-25T00:00:00.000Z",
+                    "type": "session_meta",
+                    "payload": {
+                        "id": sid,
+                        "session_id": sid,
+                        "timestamp": "2026-12-25T00:00:00.000Z",
+                        "cwd": str(self.tmp),
+                        "originator": "codex_exec",
+                        "cli_version": "0.180.0",
+                        "source": "exec",
+                        "model_provider": "openai",
+                    },
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "timestamp": "2026-12-25T00:00:01.000Z",
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": "hello from official"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        p_home = self.codex_home / "profiles" / "relay5288"
+        p_home.mkdir(parents=True)
+        db = p_home / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
+            conn.execute("INSERT INTO threads (id, model_provider) VALUES (?, ?)", (sid, "openai"))
+            conn.commit()
+
+        env = os.environ.copy()
+        for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+            env.pop(k, None)
+        env.update(
+            {
+                "HOME": str(self.fake_home),
+                "USERPROFILE": str(self.fake_home),
+                "CODEX_SWITCHER_CODEX_HOME": str(self.codex_home),
+                "CODEX_SWITCHER_CODEX_BIN": self.codex_bin,
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+        )
+
+        # Move using short 8-char prefix
+        mv = subprocess.run(
+            _default_cli_command() + ["sessions", "move", sid[:8], "relay5288"],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        self.assertEqual(mv.returncode, 0, f"stdout:\n{mv.stdout}\nstderr:\n{mv.stderr}")
+        self.assertFalse(src_session.exists())
+        with sqlite3.connect(str(db)) as conn:
+            row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
+        self.assertEqual(row[0], "OpenAI")
+
+        # Resume via real codex exec resume against local mock server
+        res = subprocess.run(
+            _default_cli_command() + ["relay5288", "exec", "resume", "--skip-git-repo-check", sid, "continue"],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+        self.assertTrue(
+            any(
+                req["path"].endswith("/responses") and req["auth"] == "Bearer sk-relay-secret-123456"
+                for req in _MockResponsesHandler.recorded_requests
+            ),
+            f"unexpected requests: {_MockResponsesHandler.recorded_requests}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
