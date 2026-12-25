@@ -1,0 +1,254 @@
+"""Session storage discovery, mtime-cached metadata scanning, and filtering."""
+
+import json
+import re
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from .errors import write_text_atomic
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_FOLDER_DATE_RE = re.compile(r"[\\/]sessions[\\/](\d{4})[\\/](\d{2})[\\/](\d{2})[\\/]")
+_CACHE_VERSION = 1
+
+
+def session_roots(codex_home: Path) -> List[Tuple[str, Path]]:
+    roots: List[Tuple[str, Path]] = [("official", codex_home / "sessions")]
+    profiles_dir = codex_home / "profiles"
+    if profiles_dir.is_dir():
+        for entry in sorted(profiles_dir.iterdir(), key=lambda p: p.name):
+            sdir = entry / "sessions"
+            if entry.is_dir() and sdir.is_dir():
+                roots.append((entry.name, sdir))
+    legacy_dir = codex_home / "codex-switcher-vscode"
+    if legacy_dir.is_dir():
+        for entry in sorted(legacy_dir.iterdir(), key=lambda p: p.name):
+            sdir = entry / "sessions"
+            if entry.is_dir() and sdir.is_dir():
+                roots.append((f"vscode:{entry.name}", sdir))
+    return roots
+
+
+def format_topic(topic: str) -> str:
+    clean = " ".join((topic or "").split())
+    if len(clean) > 60:
+        clean = clean[:57] + "..."
+    return clean
+
+
+def read_topic(path: Path) -> str:
+    name_file = path.with_name(path.name + ".name")
+    if name_file.is_file():
+        try:
+            with name_file.open(encoding="utf-8", errors="replace") as nf:
+                text = nf.readline().strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    try:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(d, dict) and d.get("type") == "event_msg":
+                    pl = d.get("payload") or {}
+                    msg = pl.get("message") if isinstance(pl, dict) else None
+                    if isinstance(pl, dict) and pl.get("type") == "user_message" and isinstance(msg, str) and msg.strip():
+                        return msg.strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _cache_path(codex_home: Path) -> Path:
+    return codex_home / "cache" / "codex-switcher-sessions.json"
+
+
+def _load_cache(codex_home: Path) -> Dict[str, Dict]:
+    cp = _cache_path(codex_home)
+    if not cp.is_file():
+        return {}
+    try:
+        raw = json.loads(cp.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get("version") == _CACHE_VERSION and isinstance(raw.get("entries"), dict):
+            return raw["entries"]
+    except Exception:
+        pass
+    return {}
+
+
+def _save_cache(codex_home: Path, entries: Dict[str, Dict]) -> None:
+    cp = _cache_path(codex_home)
+    try:
+        payload = json.dumps({"version": _CACHE_VERSION, "entries": entries}, ensure_ascii=False)
+        write_text_atomic(cp, payload, mode=0o600)
+    except OSError:
+        pass
+
+
+def _parse_session_file(path: Path) -> Dict:
+    ts = sid = cwd = provider = None
+    topic: Optional[str] = None
+    name_file = path.with_name(path.name + ".name")
+    if name_file.is_file():
+        try:
+            with name_file.open(encoding="utf-8", errors="replace") as nf:
+                topic = nf.readline().strip() or None
+        except OSError:
+            pass
+    try:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                if d.get("type") == "session_meta":
+                    pl = d.get("payload") or {}
+                    if isinstance(pl, dict):
+                        sid = pl.get("session_id") or pl.get("id") or sid
+                        cwd = pl.get("cwd") or cwd
+                        provider = pl.get("model_provider") or provider
+                        ts = pl.get("timestamp") or ts
+                elif topic is None and d.get("type") == "event_msg":
+                    pl = d.get("payload") or {}
+                    if isinstance(pl, dict) and pl.get("type") == "user_message":
+                        raw_msg = str(pl.get("message") or "").strip()
+                        topic = raw_msg or None
+                if sid and ts and topic is not None:
+                    break
+    except OSError:
+        pass
+    if not sid:
+        stem = path.name[:-6]
+        m_uuid = _UUID_RE.search(stem)
+        sid = m_uuid.group(0) if m_uuid else path.name
+    return {
+        "ts": str(ts or ""),
+        "sid": str(sid),
+        "provider": str(provider or ""),
+        "cwd": str(cwd or ""),
+        "topic": format_topic(topic or ""),
+    }
+
+
+def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> List[Dict]:
+    cache = _load_cache(codex_home)
+    new_cache: Dict[str, Dict] = {}
+    cache_dirty = False
+    rows: List[Dict] = []
+    scan_all = profile_filter is None
+
+    for prof, sdir in session_roots(codex_home):
+        if profile_filter and prof != profile_filter:
+            continue
+        if not sdir.is_dir():
+            continue
+        for p in sorted(sdir.rglob("*.jsonl")):
+            try:
+                st = p.stat()
+                size = st.st_size
+                mtime = st.st_mtime
+                mtime_ns = getattr(st, "st_mtime_ns", int(mtime * 1e9))
+            except OSError:
+                continue
+
+            name_file = p.with_name(p.name + ".name")
+            name_mtime_ns = 0
+            if name_file.is_file():
+                try:
+                    nst = name_file.stat()
+                    name_mtime_ns = getattr(nst, "st_mtime_ns", int(nst.st_mtime * 1e9))
+                except OSError:
+                    name_mtime_ns = 0
+
+            key = str(p)
+            cached = cache.get(key)
+            if (
+                isinstance(cached, dict)
+                and cached.get("size") == size
+                and cached.get("mtime_ns") == mtime_ns
+                and cached.get("name_mtime_ns") == name_mtime_ns
+            ):
+                meta = cached
+            else:
+                parsed = _parse_session_file(p)
+                meta = {
+                    "size": size,
+                    "mtime_ns": mtime_ns,
+                    "name_mtime_ns": name_mtime_ns,
+                    **parsed,
+                }
+                cache_dirty = True
+
+            new_cache[key] = meta
+            m_date = _FOLDER_DATE_RE.search(key)
+            folder_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else ""
+            rows.append(
+                {
+                    "profile": prof,
+                    "root": sdir,
+                    "path": p,
+                    "sort_ts": meta["ts"] or folder_date,
+                    "ts": meta["ts"],
+                    "sid": meta["sid"],
+                    "provider": meta["provider"],
+                    "cwd": meta["cwd"],
+                    "size": size,
+                    "mtime": mtime,
+                    "topic": meta["topic"],
+                }
+            )
+
+    if scan_all and (cache_dirty or len(new_cache) != len(cache)):
+        _save_cache(codex_home, new_cache)
+    elif not scan_all and cache_dirty:
+        merged = dict(cache)
+        merged.update(new_cache)
+        _save_cache(codex_home, merged)
+
+    return rows
+
+
+def filter_sessions(rows: List[Dict], search: str = "") -> List[Dict]:
+    if not search:
+        return rows
+    needle = search.lower()
+    return [
+        r
+        for r in rows
+        if needle in r["topic"].lower()
+        or needle in r["sid"].lower()
+        or needle in r["cwd"].lower()
+        or needle in r["provider"].lower()
+        or needle in r["profile"].lower()
+    ]
+
+
+def find_session(codex_home: Path, sid: str) -> Optional[Tuple[str, Path, Path]]:
+    for prof, sdir in session_roots(codex_home):
+        if not sdir.is_dir():
+            continue
+        for p in sorted(sdir.rglob("*.jsonl")):
+            if f"-{sid}.jsonl" in p.name:
+                return prof, sdir, p
+            try:
+                with p.open(encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        try:
+                            d = json.loads(line)
+                        except Exception:
+                            continue
+                        if isinstance(d, dict) and d.get("type") == "session_meta":
+                            pl = d.get("payload") or {}
+                            if isinstance(pl, dict) and (pl.get("session_id") == sid or pl.get("id") == sid):
+                                return prof, sdir, p
+                            break
+            except OSError:
+                continue
+    return None

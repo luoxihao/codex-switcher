@@ -46,24 +46,33 @@ codex-switcher list --json
 - 模型目录：`<CODEX_SWITCHER_CODEX_HOME>/<名称>-models.json`
 - Linux/macOS 默认 `~/.codex`，Windows 默认 `%USERPROFILE%\.codex`
 
-`create` 生成固定干净模板，避免复制主配置中的 `personality`、`plugins` 或项目信任目录：
+`create` 生成固定干净模板，避免复制主配置中的 `personality`、`plugins`、项目信任目录或新版 Codex 已废弃的顶层键：
 
 ```toml
-model_provider = "openai-proxy"
+model_provider = "my-api"
 model = "gpt-5.5"
 review_model = "gpt-5.5"
-model_reasoning_effort = "xhigh"
-disable_response_storage = true
-network_access = "enabled"
+model_reasoning_effort = "high"
 model_catalog_json = "my-api-models.json"
 
-[model_providers.openai-proxy]
+[model_providers.my-api]
 name = "OpenAI 兼容中转"
 base_url = "https://你的中转站/v1"
 wire_api = "responses"
-requires_openai_auth = true
+requires_openai_auth = false
 experimental_bearer_token = "<你的Key>"
 ```
+
+若中转站要求额外请求头（例如 `x-opencode-session`），可在 `[model_providers.<name>]` 下添加 `http_headers = { "Key" = "Value" }`，`sync-models` 与 `test` 会自动透传。
+
+## 从 CC Switch 只读导入
+
+```sh
+codex-switcher import cc-switch                 # 默认仅预览（dry-run）
+codex-switcher import cc-switch --probe --apply # 探测 /responses 后写入新 profile
+```
+
+导入器使用严格只读 SQLite URI（`?mode=ro`）访问 `~/.cc-switch/cc-switch.db`，自动跳过官方、重复及缺少 Key 的项，不覆盖已有 Profile，且 `--json` 输出永不包含明文 Key。
 
 ## 编辑与自动同步
 
@@ -82,7 +91,7 @@ codex-switcher delete my-api --yes
 
 ## 保留名称
 
-`official default reset restore list create edit delete remove rm sync-models sessions model doctor completion __complete help version` 不能作为 Profile 名。
+`official default reset restore list show create edit delete remove rm sync-models sessions model doctor daemon import stats test vscode completion __complete help version` 不能作为 Profile 名。
 
 ## 环境变量
 

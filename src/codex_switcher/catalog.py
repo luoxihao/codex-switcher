@@ -18,7 +18,7 @@ from .profiles import (
     list_profiles,
     resolve_profile_key,
 )
-from .toml_edit import get_toml_string, set_top_level_string
+from .toml_edit import get_provider_headers, get_toml_string, set_top_level_string
 
 EXCLUDE_MODELS = frozenset({"codex-auto-review"})
 GENERATED_DESCRIPTION_PREFIX = "Auto-discovered provider model; metadata template: "
@@ -72,10 +72,15 @@ def _generated_entry(slug: str, candidates: List[Dict[str, Any]]) -> Dict[str, A
     return entry
 
 
-def fetch_remote_models(base_url: str, api_key: str, timeout: int = 20) -> List[str]:
+def fetch_remote_models(
+    base_url: str,
+    api_key: str,
+    timeout: int = 20,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> List[str]:
     models_url = base_url.rstrip("/") + "/models"
     print(f"正在查询模型列表：{models_url}")
-    ok, status, _ms, raw = http_request("GET", models_url, api_key, timeout=timeout)
+    ok, status, _ms, raw = http_request("GET", models_url, api_key, timeout=timeout, extra_headers=extra_headers)
     if not ok:
         if status == 0:
             raise SwitcherError(f"无法连接 {models_url}（{raw}）。")
@@ -234,7 +239,8 @@ def sync_models(name: str, codex_home: Optional[Path] = None) -> None:
     if is_placeholder_key(api_key):
         raise SwitcherError(f"Profile {name} 未配置有效 Key（experimental_bearer_token 或 env_key）。")
 
-    ids = fetch_remote_models(base_url, api_key)
+    extra_headers = get_provider_headers(profile_file)
+    ids = fetch_remote_models(base_url, api_key, extra_headers=extra_headers)
     catalog_path = home / f"{name}-models.json"
 
     source_files = [

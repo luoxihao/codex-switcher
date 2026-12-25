@@ -25,7 +25,8 @@ Profile 管理 / Profile Management:
 
 探测与诊断 / Probe & Diagnostics:
   test [profile]        双协议探测连通性，支持 --fix / Probe /responses & /chat/completions
-  doctor [profile]      检查本地配置与环境健康 / Diagnose CLI, configs, and catalogs
+  doctor [profile]      检查并可选修复配置 (--fix) / Diagnose & optionally fix (--fix)
+  daemon <status|stop>  查看或停止后台 app-server / Inspect or stop app-server daemons
 
 会话管理 / Session Management:
   sessions              列出或搜索跨 profile 会话 / List or search sessions across profiles
@@ -37,6 +38,7 @@ Profile 管理 / Profile Management:
   stats [--json]        按 Profile 与 Provider 统计 / Session stats by profile & provider
 
 其他 / Utilities:
+  import cc-switch      从 CC Switch 只读导入配置 / Import providers from CC Switch (dry-run)
   completion <shell>    输出补全脚本 (bash/zsh/fish/powershell) / Print completion script
   help [command]        显示总帮助或子命令帮助 / Show general or subcommand help
   version, -V           显示版本号 / Show version
@@ -203,18 +205,73 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher test loctek-llm --all-models
   codex-switcher test loctek_gate --fix""",
     "doctor": """用法 / Usage:
-  codex-switcher doctor [profile] [--json]
+  codex-switcher doctor [profile] [--fix] [--json]
 
 说明 / Description:
-  离线诊断 Codex CLI、各 profile 的 base_url / Key / 模型目录 / 默认模型及独立会话目录状态。
-  Diagnoses Codex CLI, base_url, API key, model catalog, default model, and isolated home.
+  离线诊断 Codex CLI、各 profile 的 base_url / Key / 模型目录 / 默认模型、废弃键、
+  OpenAI 认证冲突、遗留 auth.json 软链、过期 app-server PID 及独立会话目录状态。
+  Diagnoses CLI, configs, deprecated keys, auth conflicts, stale links/PIDs, and homes.
+
+选项 / Options:
+  --fix     安全自动修复（移除废弃键并备份 .bak、修正 requires_openai_auth、清理遗留 auth.json 软链）
+            Apply safe backed-up fixes (never deletes legacy codex-switcher-vscode/ dirs)
+  --json    输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher doctor
+  codex-switcher doctor --fix
+  codex-switcher doctor loctek_gate --json""",
+    "daemon": """用法 / Usage:
+  codex-switcher daemon <status|stop> [profile|official] [--json]
+
+说明 / Description:
+  跨平台查看或停止各独立目录后台运行的 Codex app-server 守护进程，并清理过期 PID 文件。
+  Cross-platform inspection and stopping of per-profile app-server daemons & stale PIDs.
+
+子命令 / Subcommands:
+  status [profile]   查看运行中与过期 PID（默认）/ Show live and stale PIDs (default)
+  stop [profile]     停止运行中的进程并清理过期 PID / Stop live daemons and clean stale PIDs
 
 选项 / Options:
   --json    输出机器可读 JSON / Output machine-readable JSON
 
 示例 / Examples:
-  codex-switcher doctor
-  codex-switcher doctor loctek_gate --json""",
+  codex-switcher daemon status
+  codex-switcher daemon stop codex-5288
+  codex-switcher daemon status --json""",
+    "import": """用法 / Usage:
+  codex-switcher import cc-switch [--db <path>] [--probe] [--apply] [--json]
+
+说明 / Description:
+  从外部工具导入非官方供应商配置（目前支持 CC Switch，严格只读访问，默认仅预览）。
+  Import non-official provider configs from external tools (read-only, dry-run by default).
+
+子命令 / Subcommands:
+  cc-switch    从 ~/.cc-switch/cc-switch.db 只读导入 / Read-only import from CC Switch DB
+
+示例 / Examples:
+  codex-switcher import cc-switch
+  codex-switcher import cc-switch --probe --apply
+  codex-switcher help import cc-switch""",
+    "import cc-switch": """用法 / Usage:
+  codex-switcher import cc-switch [--db <path>] [--probe] [--apply] [--json]
+
+说明 / Description:
+  以只读 URI（?mode=ro）读取 CC Switch SQLite 数据库中的非官方 Codex 供应商配置。
+  默认仅预览（dry-run），自动跳过官方、重复、缺少地址或 Key 的项；JSON 输出不含明文 Key。
+  Reads CC Switch DB strictly read-only (?mode=ro). Dry-run by default; skips official,
+  duplicate, and incomplete entries. Never prints raw API keys in JSON output.
+
+选项 / Options:
+  --db <path>   指定 cc-switch.db 路径 / Custom path to cc-switch.db
+  --probe       导入前探测 /responses 并自动选择可用模型 / Probe /responses before import
+  --apply       真正写入新 profile 文件（不覆盖已有文件）/ Write new profile TOML files
+  --json        输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  codex-switcher import cc-switch
+  codex-switcher import cc-switch --db /path/to/cc-switch.db --json
+  codex-switcher import cc-switch --probe --apply""",
     "sessions": """用法 / Usage:
   codex-switcher sessions [--profile <name>] [--search <keyword>] [--json]
   codex-switcher sessions <organize|copy|move|rename|remove> ...
@@ -342,6 +399,8 @@ HELP_TOPICS: Tuple[str, ...] = tuple(
             "delete",
             "test",
             "doctor",
+            "daemon",
+            "import",
             "sessions",
             "stats",
             "completion",

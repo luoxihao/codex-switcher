@@ -18,19 +18,26 @@
 │   ├── http_client.py                # 零依赖公共 HTTP 请求与错误提取
 │   ├── paths.py                      # 路径、Codex/VS Code 发现与跨平台链接
 │   ├── toml_edit.py                  # TOML 解析（3.11+ tomllib / 低版本内置解析）与保留注释改写
-│   ├── profiles.py                   # create / edit / delete / list / show / model / doctor
+│   ├── profiles.py                   # create / edit / delete / list / show / model
+│   ├── doctor.py                     # doctor 诊断与 --fix 安全自动修复
+│   ├── daemon.py                     # 跨平台 app-server 守护进程 status / stop
+│   ├── cc_switch_import.py           # CC Switch SQLite 只读导入（dry-run 默认）
 │   ├── homes.py                      # 独立 CODEX_HOME 初始化与 [projects.*]/[tui.*] 保留
 │   ├── catalog.py                    # /models 同步与模型目录合并
-│   ├── sessions.py                   # 跨 Profile 会话扫描、搜索、归位去重、迁移与统计
+│   ├── sessions_store.py             # 会话根目录发现、mtime 元数据缓存与过滤
+│   ├── sessions.py                   # 跨 Profile 会话归位去重、迁移、重命名与统计
 │   ├── probe.py                      # test 双协议探测与 --fix 自动修复默认模型
 │   ├── launch.py                     # 启动 Codex（Unix exec 替换进程）与 VS Code
+│   ├── help_text.py                  # 分组中英文双语帮助文案
 │   └── completion.py                 # 动态补全候选与补全脚本输出
+├── pyproject.toml                    # PEP 621 标准包元数据与 ruff lint 配置
 ├── platforms/
 │   ├── unix/                         # 薄 POSIX sh 启动壳、安装/卸载脚本与补全
 │   └── windows/                      # 薄 cmd 启动壳、安装/卸载脚本与 PowerShell 补全
 └── tests/
     ├── unit/                         # 纯函数级单元测试
-    └── contract/                     # 与实现无关的跨平台黑盒契约测试
+    ├── contract/                     # 与实现无关的跨平台黑盒契约测试
+    └── integration/                  # 真实 Codex CLI + 本地 mock 服务冒烟测试
 ```
 
 ## 设计原则

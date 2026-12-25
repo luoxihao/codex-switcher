@@ -2,21 +2,37 @@
 
 > 本文按常见症状列出恢复命令。返回 [README](../../README.md)。
 
-## 一键诊断（`doctor`）
+## 一键诊断与安全修复（`doctor`）
 
 先跑诊断，确认是环境问题还是配置问题：
 
 ```sh
 codex-switcher doctor             # 检查 Codex CLI 与全部 profile
 codex-switcher doctor my-api      # 只检查指定 profile
+codex-switcher doctor --fix       # 安全自动修复（修改前备份 .bak）
 ```
 
 检查项：
 
 - Codex CLI 是否可执行（找不到时提示设置 `CODEX_SWITCHER_CODEX_BIN`）。
-- 每个 profile：`base_url` 是否已配置、`experimental_bearer_token` 是否为空/占位符、模型目录（`model_catalog_json`）是否存在且可解析。
+- 每个 profile：`base_url`、`experimental_bearer_token`、模型目录（`model_catalog_json`）是否存在且可解析、是否包含新版 Codex 已忽略的废弃键（`disable_response_storage` / `network_access` / `windows_wsl_setup_acknowledged`）。
+- `model_provider = "OpenAI"` 且 `requires_openai_auth = true` 认证冲突、独立目录遗留的官方 `auth.json` 软链、过期 `app-server` PID 文件以及旧版 `codex-switcher-vscode/` 目录（只提示、绝不自动删除）。
 
 有问题的项会以 `[警告]` 列出，退出码为 `1`；全部正常退出码为 `0`，方便脚本判断。
+
+## 切换/修复后仍走官方登录或报 401
+
+常见原因：
+
+1. **后台 `app-server` 守护进程缓存了旧认证状态**（即便新开终端也一样）：
+
+   ```sh
+   codex-switcher daemon status
+   codex-switcher daemon stop my-api
+   ```
+
+2. **旧配置设置了 `model_provider = "OpenAI"` 且 `requires_openai_auth = true`** 或独立目录里遗留了指向主目录 `~/.codex/auth.json` 的软链：运行 `codex-switcher doctor --fix` 自动修正并备份 `.bak`。
+3. **`state_5.sqlite` 里记录了小写 `openai`**：用 `codex-switcher sessions move` 迁移时会自动同步更新为目标 `model_provider`。
 
 ## 先回到官方
 

@@ -1,12 +1,12 @@
 """Isolated per-profile CODEX_HOME setup and config synchronization."""
 
-import json
 import os
-from pathlib import Path
 import re
 import sys
-from typing import List, Optional
+from pathlib import Path
+from typing import Optional
 
+from .daemon import find_running_daemon_pids
 from .errors import SwitcherError, write_text_atomic
 from .paths import get_profile_config_path, get_profile_home, is_windows, link_shared_asset
 from .profiles import get_catalog_name, is_placeholder_key, resolve_profile_key
@@ -101,35 +101,6 @@ def _remove_stale_auth_link(codex_home: Path, p_home: Path) -> bool:
     return False
 
 
-def find_running_daemon_pids(p_home: Path) -> List[int]:
-    """Return live PIDs from `<profile_home>/app-server-daemon/*.pid` (if any)."""
-    daemon_dir = p_home / "app-server-daemon"
-    if not daemon_dir.is_dir():
-        return []
-    pids: List[int] = []
-    for fname in ("daemon.pid", "daemon-updater.pid"):
-        pf = daemon_dir / fname
-        if not pf.is_file():
-            continue
-        try:
-            pid = int(json.loads(pf.read_text(encoding="utf-8")).get("pid", 0))
-        except Exception:
-            continue
-        if pid <= 0:
-            continue
-        if is_windows():
-            pids.append(pid)
-            continue
-        try:
-            os.kill(pid, 0)
-            pids.append(pid)
-        except ProcessLookupError:
-            continue
-        except PermissionError:
-            pids.append(pid)
-    return pids
-
-
 def prepare_profile_home(codex_home: Path, name: str) -> Path:
     """Create or refresh ~/.codex/profiles/<name> with shared asset links."""
     profile_file = get_profile_config_path(codex_home, name)
@@ -177,7 +148,7 @@ def prepare_profile_home(codex_home: Path, name: str) -> Path:
             print(
                 f"警告：已更新 {name} 的认证配置（防止误走官方 OpenAI），"
                 f"但检测到后台 app-server 守护进程仍在运行（PID: {pid_str}）。\n"
-                f"  旧进程可能仍缓存旧认证态；如仍异常请先执行：kill {pid_str}",
+                f"  旧进程可能仍缓存旧认证态；可运行：codex-switcher daemon stop {name}",
                 file=sys.stderr,
             )
 

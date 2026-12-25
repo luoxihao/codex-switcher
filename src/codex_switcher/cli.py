@@ -6,7 +6,9 @@ from typing import List, Optional
 
 from . import __version__
 from .catalog import sync_all_models, sync_models
+from .cc_switch_import import run_import_cc_switch
 from .completion import completion_candidates, print_completion_script
+from .daemon import run_daemon_command
 from .errors import SwitcherError
 from .help_text import MAIN_HELP, get_help_text, is_help_flag
 from .launch import launch_official, launch_profile, launch_vscode
@@ -122,16 +124,38 @@ def _cmd_doctor(args: List[str]) -> int:
         return _print_help(["doctor"])
     only = ""
     as_json = False
+    fix = False
     for arg in args:
         if arg == "--json":
             as_json = True
+        elif arg == "--fix":
+            fix = True
         elif arg.startswith("-"):
             raise SwitcherError(f"doctor 不支持参数：{arg}（查看用法：codex-switcher doctor --help）")
         elif not only:
             only = arg
         else:
             raise SwitcherError("doctor 最多指定一个 profile 名称。")
-    return run_doctor(only=only, as_json=as_json)
+    return run_doctor(only=only, as_json=as_json, fix=fix)
+
+
+def _cmd_daemon(args: List[str]) -> int:
+    if any(is_help_flag(a) for a in args):
+        return _print_help(["daemon"])
+    return run_daemon_command(args)
+
+
+def _cmd_import(args: List[str]) -> int:
+    if not args or is_help_flag(args[0]):
+        return _print_help(["import"])
+    sub = args[0]
+    if sub == "cc-switch":
+        if any(is_help_flag(a) for a in args[1:]):
+            return _print_help(["import", "cc-switch"])
+        return run_import_cc_switch(args[1:])
+    raise SwitcherError(
+        f"import 不支持来源 '{sub}'（目前支持：cc-switch）。查看用法：codex-switcher import --help"
+    )
 
 
 def _cmd_delete(args: List[str]) -> int:
@@ -285,6 +309,10 @@ def _dispatch(argv: List[str]) -> int:
         return test_profiles(rest)
     if cmd == "doctor":
         return _cmd_doctor(rest)
+    if cmd == "daemon":
+        return _cmd_daemon(rest)
+    if cmd == "import":
+        return _cmd_import(rest)
     if cmd == "__complete":
         cands = completion_candidates(rest)
         if cands:
@@ -367,3 +395,8 @@ def main(argv: List[str]) -> int:
         return exc.exit_code
     except KeyboardInterrupt:
         return 130
+
+
+def entrypoint() -> None:
+    """Console-script entry point used by pyproject.toml."""
+    raise SystemExit(main(sys.argv[1:]))

@@ -1,184 +1,43 @@
-"""Unified cross-profile session discovery, transfer, rename, removal, and stats."""
+"""Cross-profile session listing, stats, rename, removal, transfer, and organize."""
 
-from datetime import datetime
 import json
 import os
-from pathlib import Path
-import re
 import shutil
-from typing import Dict, List, Optional, Tuple
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
+from .sessions_store import (
+    filter_sessions,
+    find_session,
+    format_topic,
+    read_topic,
+    scan_sessions,
+    session_roots,
+)
 from .toml_edit import get_toml_string
 
-_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-_FOLDER_DATE_RE = re.compile(r"[\\/]sessions[\\/](\d{4})[\\/](\d{2})[\\/](\d{2})[\\/]")
-
-
-def session_roots(codex_home: Path) -> List[Tuple[str, Path]]:
-    roots: List[Tuple[str, Path]] = [("official", codex_home / "sessions")]
-    profiles_dir = codex_home / "profiles"
-    if profiles_dir.is_dir():
-        for entry in sorted(profiles_dir.iterdir(), key=lambda p: p.name):
-            sdir = entry / "sessions"
-            if entry.is_dir() and sdir.is_dir():
-                roots.append((entry.name, sdir))
-    legacy_dir = codex_home / "codex-switcher-vscode"
-    if legacy_dir.is_dir():
-        for entry in sorted(legacy_dir.iterdir(), key=lambda p: p.name):
-            sdir = entry / "sessions"
-            if entry.is_dir() and sdir.is_dir():
-                roots.append((f"vscode:{entry.name}", sdir))
-    return roots
-
-
-def format_topic(topic: str) -> str:
-    clean = " ".join((topic or "").split())
-    if len(clean) > 60:
-        clean = clean[:57] + "..."
-    return clean
-
-
-def read_topic(path: Path) -> str:
-    name_file = path.with_name(path.name + ".name")
-    if name_file.is_file():
-        try:
-            with name_file.open(encoding="utf-8", errors="replace") as nf:
-                text = nf.readline().strip()
-            if text:
-                return text
-        except OSError:
-            pass
-    try:
-        with path.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                if isinstance(d, dict) and d.get("type") == "event_msg":
-                    pl = d.get("payload") or {}
-                    msg = pl.get("message") if isinstance(pl, dict) else None
-                    if isinstance(pl, dict) and pl.get("type") == "user_message" and isinstance(msg, str) and msg.strip():
-                        return msg.strip()
-    except OSError:
-        pass
-    return ""
-
-
-def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> List[Dict]:
-    rows: List[Dict] = []
-    for prof, sdir in session_roots(codex_home):
-        if profile_filter and prof != profile_filter:
-            continue
-        if not sdir.is_dir():
-            continue
-        for p in sorted(sdir.rglob("*.jsonl")):
-            ts = sid = cwd = provider = None
-            topic: Optional[str] = None
-            name_file = p.with_name(p.name + ".name")
-            if name_file.is_file():
-                try:
-                    with name_file.open(encoding="utf-8", errors="replace") as nf:
-                        topic = nf.readline().strip() or None
-                except OSError:
-                    pass
-            try:
-                with p.open(encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        try:
-                            d = json.loads(line)
-                        except Exception:
-                            continue
-                        if not isinstance(d, dict):
-                            continue
-                        if d.get("type") == "session_meta":
-                            pl = d.get("payload") or {}
-                            if isinstance(pl, dict):
-                                sid = pl.get("session_id") or pl.get("id") or sid
-                                cwd = pl.get("cwd") or cwd
-                                provider = pl.get("model_provider") or provider
-                                ts = pl.get("timestamp") or ts
-                        elif topic is None and d.get("type") == "event_msg":
-                            pl = d.get("payload") or {}
-                            if isinstance(pl, dict) and pl.get("type") == "user_message":
-                                raw_msg = str(pl.get("message") or "").strip()
-                                topic = raw_msg or None
-                        if sid and ts and topic is not None:
-                            break
-            except OSError:
-                continue
-            if not sid:
-                stem = p.name[:-6]
-                m_uuid = _UUID_RE.search(stem)
-                sid = m_uuid.group(0) if m_uuid else p.name
-            m_date = _FOLDER_DATE_RE.search(str(p))
-            folder_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else ""
-            try:
-                st = p.stat()
-                size = st.st_size
-                mtime = st.st_mtime
-            except OSError:
-                size = 0
-                mtime = 0.0
-            rows.append(
-                {
-                    "profile": prof,
-                    "root": sdir,
-                    "path": p,
-                    "sort_ts": ts or folder_date,
-                    "ts": ts or "",
-                    "sid": str(sid),
-                    "provider": str(provider or ""),
-                    "cwd": str(cwd or ""),
-                    "size": size,
-                    "mtime": mtime,
-                    "topic": format_topic(topic or ""),
-                }
-            )
-    return rows
-
-
-def filter_sessions(rows: List[Dict], search: str = "") -> List[Dict]:
-    if not search:
-        return rows
-    needle = search.lower()
-    return [
-        r
-        for r in rows
-        if needle in r["topic"].lower()
-        or needle in r["sid"].lower()
-        or needle in r["cwd"].lower()
-        or needle in r["provider"].lower()
-        or needle in r["profile"].lower()
-    ]
-
-
-def find_session(codex_home: Path, sid: str) -> Optional[Tuple[str, Path, Path]]:
-    for prof, sdir in session_roots(codex_home):
-        if not sdir.is_dir():
-            continue
-        for p in sorted(sdir.rglob("*.jsonl")):
-            if f"-{sid}.jsonl" in p.name:
-                return prof, sdir, p
-            try:
-                with p.open(encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        try:
-                            d = json.loads(line)
-                        except Exception:
-                            continue
-                        if isinstance(d, dict) and d.get("type") == "session_meta":
-                            pl = d.get("payload") or {}
-                            if isinstance(pl, dict) and (pl.get("session_id") == sid or pl.get("id") == sid):
-                                return prof, sdir, p
-                            break
-            except OSError:
-                continue
-    return None
+__all__ = [
+    "filter_sessions",
+    "find_session",
+    "format_topic",
+    "list_sessions_output",
+    "organize_sessions",
+    "plan_organize_sessions",
+    "print_stats",
+    "read_topic",
+    "remove_session",
+    "rename_session",
+    "scan_sessions",
+    "session_completions",
+    "session_roots",
+    "transfer_session",
+]
 
 
 def _local_time(ts: str) -> str:
@@ -315,7 +174,6 @@ def print_stats(as_json: bool = False, codex_home: Optional[Path] = None) -> Non
 
 
 def _provider_to_profile_map(codex_home: Path) -> Dict[str, str]:
-    """Build unambiguous mapping from model_provider -> profile name."""
     candidates: Dict[str, List[str]] = {}
     for pname in list_profiles(codex_home):
         pfile = get_profile_config_path(codex_home, pname)
@@ -331,7 +189,6 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
     rows = scan_sessions(codex_home)
     prov_map = _provider_to_profile_map(codex_home)
 
-    # Group by session ID to find duplicates first.
     by_sid: Dict[str, List[Dict]] = {}
     for r in rows:
         by_sid.setdefault(r["sid"], []).append(r)
@@ -342,7 +199,6 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
         if len(items) == 1:
             surviving_paths.add(items[0]["path"])
             continue
-        # Keep largest file; tie-break by newest mtime, then prefer non-official profile when provider matches.
         ranked = sorted(
             items,
             key=lambda r: (
@@ -370,9 +226,7 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
 
     move_actions: List[Dict] = []
     for r in sorted(rows, key=lambda x: x["sort_ts"]):
-        if r["path"] not in surviving_paths:
-            continue
-        if r["profile"] != "official":
+        if r["path"] not in surviving_paths or r["profile"] != "official":
             continue
         prov = r["provider"]
         if not prov or prov in ("openai", "official"):
@@ -396,7 +250,6 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
 
 
 def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Optional[Path] = None) -> int:
-    """Preview (default) or apply session deduplication and provider-based migration."""
     home = codex_home or get_codex_home()
     plan = plan_organize_sessions(home)
     dedup = plan["dedup"]
@@ -420,10 +273,7 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
         if moves:
             print(f"计划归位 {len(moves)} 个旧第三方会话：")
             for m in moves:
-                print(
-                    f"  [归位] {m['sid']}  official ({m['provider']}) -> {m['to_profile']}"
-                    f"  {m['topic']}"
-                )
+                print(f"  [归位] {m['sid']}  official ({m['provider']}) -> {m['to_profile']}  {m['topic']}")
         print("\n确认无误后执行：codex-switcher sessions organize --apply")
         return 0
 
@@ -441,8 +291,7 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
                 print(f"[已去重] {d['sid']}（删除 {d['remove_profile']}，保留 {d['keep_profile']}）")
 
     for m in moves:
-        src_path = Path(m["path"])
-        if not src_path.is_file():
+        if not Path(m["path"]).is_file():
             continue
         transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json)
         moved_count += 1
@@ -565,13 +414,9 @@ def transfer_session(
 
     write_text_atomic(dst_path, "".join(out_lines), mode=0o600)
 
-    # If the target profile already indexed this thread in state_5.sqlite with an old provider
-    # (e.g. lowercase "openai"), update it so resume routes to the target provider.
     state_db = dst_root.parent / "state_5.sqlite"
     if state_db.is_file():
         try:
-            import sqlite3
-
             with sqlite3.connect(str(state_db), timeout=3) as conn:
                 conn.execute(
                     "UPDATE threads SET model_provider = ? WHERE id = ?",

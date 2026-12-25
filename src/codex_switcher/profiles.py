@@ -9,10 +9,16 @@ import subprocess
 from typing import Dict, List, Optional
 
 from .errors import SwitcherError, write_text_atomic
-from .paths import find_codex, get_codex_home, get_profile_config_path, get_profile_home, is_windows
+from .paths import get_codex_home, get_profile_config_path, get_profile_home, is_windows
 from .toml_edit import get_toml_string, load_toml, set_top_level_string
 
 OFFICIAL_ALIASES = frozenset({"official", "default", "reset", "restore"})
+
+DEPRECATED_TOP_LEVEL_KEYS = (
+    "disable_response_storage",
+    "network_access",
+    "windows_wsl_setup_acknowledged",
+)
 
 RESERVED_NAMES = frozenset(
     {
@@ -26,6 +32,8 @@ RESERVED_NAMES = frozenset(
         "sessions",
         "model",
         "doctor",
+        "daemon",
+        "import",
         "stats",
         "test",
         "show",
@@ -258,8 +266,6 @@ def create_profile(name: str, codex_home: Optional[Path] = None) -> Path:
         'model = "gpt-5.5"\n'
         'review_model = "gpt-5.5"\n'
         'model_reasoning_effort = "high"\n'
-        "disable_response_storage = true\n"
-        'network_access = "enabled"\n'
         f'model_catalog_json = "{name}-models.json"\n'
         'plan_mode_reasoning_effort = "high"\n'
         'approvals_reviewer = "auto_review"\n'
@@ -345,131 +351,13 @@ def delete_profile(
             print(f"提示：该 profile 的独立会话目录已保留在 {p_home}；如需一并清理可加 --purge。")
 
 
-def run_doctor(only: str = "", as_json: bool = False, codex_home: Optional[Path] = None) -> int:
-    home = codex_home or get_codex_home()
-    problems = 0
-    try:
-        codex_bin: Optional[str] = find_codex()
-    except SwitcherError:
-        codex_bin = None
-        problems += 1
+def run_doctor(
+    only: str = "",
+    as_json: bool = False,
+    fix: bool = False,
+    codex_home: Optional[Path] = None,
+) -> int:
+    """Delegate to `doctor.run_doctor` (kept here for backward-compatible imports)."""
+    from .doctor import run_doctor as _run_doctor
 
-    if only:
-        validate_name(only)
-        reject_reserved_name(only)
-        profiles = [only]
-    else:
-        profiles = list_profiles(home)
-
-    if not profiles:
-        problems += 1
-
-    results = []
-    for name in profiles:
-        target = get_profile_config_path(home, name)
-        issues: List[str] = []
-        hints: List[str] = []
-        if not target.is_file():
-            issues.append(f"配置文件不存在：{target}")
-            problems += 1
-            results.append({"name": name, "ok": False, "issues": issues, "hints": hints})
-            continue
-        base_url = get_toml_string(target, "base_url")
-        key = resolve_profile_key(target)
-        cur_model = get_toml_string(target, "model")
-        cur_provider = get_toml_string(target, "model_provider")
-        req_openai_auth = get_toml_string(target, "requires_openai_auth").lower() == "true"
-        catalog = get_catalog_name(target, name)
-        catalog_file = home / catalog
-        if not base_url:
-            issues.append(f"未配置 base_url；用 codex-switcher edit {name} 填写中转站地址")
-        if is_placeholder_key(key):
-            issues.append(f"experimental_bearer_token 为空或仍是占位符；用 codex-switcher edit {name} 填写 Key")
-        if cur_provider.lower() == "openai" and req_openai_auth:
-            hints.append(
-                f"model_provider=\"{cur_provider}\" 且 requires_openai_auth=true 容易与官方 OpenAI 认证冲突；"
-                "建议改为 requires_openai_auth = false 或使用独立 provider 名。"
-            )
-        model_count = 0
-        if catalog_file.is_file():
-            try:
-                slugs = list_profile_models(name, home)
-            except SwitcherError:
-                slugs = []
-            model_count = len(slugs)
-            if not slugs:
-                issues.append(f"模型目录为空或无法解析：{catalog_file}；可执行 codex-switcher sync-models {name}")
-            elif cur_model and cur_model not in slugs:
-                hints.append(
-                    f"默认模型 {cur_model} 不在模型目录中；"
-                    f"可用 codex-switcher model {name} 切换或 sync-models {name} 刷新"
-                )
-        else:
-            issues.append(f"模型目录不存在：{catalog_file}；可执行 codex-switcher sync-models {name}")
-        p_home = get_profile_home(home, name)
-        if not p_home.is_dir():
-            hints.append(f"独立会话目录尚未初始化（首次启动时自动创建）：{p_home}")
-        problems += len(issues)
-        results.append(
-            {
-                "name": name,
-                "ok": len(issues) == 0,
-                "base_url": base_url,
-                "key_ok": not is_placeholder_key(key),
-                "model": cur_model,
-                "catalog": str(catalog_file),
-                "model_count": model_count,
-                "home": str(p_home),
-                "home_initialized": p_home.is_dir(),
-                "issues": issues,
-                "hints": hints,
-            }
-        )
-
-    if as_json:
-        print(
-            json.dumps(
-                {
-                    "ok": problems == 0,
-                    "problems": problems,
-                    "codex_bin": codex_bin,
-                    "codex_home": str(home),
-                    "profiles": results,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-        return 0 if problems == 0 else 1
-
-    print("== codex-switcher doctor ==")
-    if codex_bin:
-        print(f"[OK] Codex CLI：{codex_bin}")
-    else:
-        print("[警告] 未找到 Codex CLI；可设置 CODEX_SWITCHER_CODEX_BIN")
-    print(f"Codex 主目录：{home}")
-    if not profiles:
-        print("[警告] 没有任何 profile；先运行 codex-switcher create <名称>")
-    for item in results:
-        print(f"---- profile：{item['name']} ----")
-        if not item.get("base_url") and item["issues"] and "配置文件不存在" in item["issues"][0]:
-            print(f"[警告] {item['issues'][0]}")
-            continue
-        if item["base_url"]:
-            print(f"[OK] base_url：{item['base_url']}")
-        if item["key_ok"]:
-            print("[OK] 已配置 API Key")
-        if item["model_count"] > 0:
-            print(f"[OK] 模型目录：{item['catalog']}（{item['model_count']} 个模型）")
-        for issue in item["issues"]:
-            print(f"[警告] {issue}")
-        if item["home_initialized"]:
-            print(f"[OK] 独立会话目录：{item['home']}")
-        for hint in item["hints"]:
-            print(f"[提示] {hint}")
-
-    if problems == 0:
-        print("全部检查通过。")
-        return 0
-    print(f"共发现 {problems} 个问题。")
-    return 1
+    return _run_doctor(only=only, as_json=as_json, fix=fix, codex_home=codex_home)
