@@ -339,6 +339,7 @@ class CoreLogicTests(unittest.TestCase):
             self.assertIn("用法 / Usage", text)
             self.assertIn("说明 / Description", text)
         for nested in (
+            ["sessions", "show"],
             ["sessions", "resume"],
             ["sessions", "organize"],
             ["sessions", "copy"],
@@ -702,6 +703,33 @@ class V44FeatureTests(unittest.TestCase):
         self.assertEqual(get_last_target(self.tmp), "official")
         save_last_target("codex-5288", self.tmp)
         self.assertEqual(get_last_target(self.tmp), "codex-5288")
+
+    def test_response_item_topic_and_message_preview(self):
+        from codex_switcher.sessions_store import extract_session_messages, scan_sessions
+
+        sid = "01a2b001-1111-2222-3333-444455556666"
+        sdir = self.tmp / "sessions" / "2026" / "12" / "25"
+        sdir.mkdir(parents=True)
+        sf = sdir / f"rollout-2026-12-25-{sid}.jsonl"
+        lines = [
+            json.dumps({"type": "session_meta", "payload": {"id": sid, "model_provider": "openai", "timestamp": "2026-12-25T09:00:00Z"}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<skills_instructions>sys"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "帮我排查一下网关 502"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "我先检查上游日志和健康状态。"}]}}),
+        ]
+        sf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        rows = scan_sessions(self.tmp)
+        self.assertEqual(rows[0]["topic"], "帮我排查一下网关 502")
+        msgs = extract_session_messages(sf)
+        self.assertEqual(
+            msgs,
+            [
+                {"role": "user", "text": "帮我排查一下网关 502"},
+                {"role": "assistant", "text": "我先检查上游日志和健康状态。"},
+            ],
+        )
 
 
 if __name__ == "__main__":

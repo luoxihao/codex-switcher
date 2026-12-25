@@ -3,7 +3,12 @@
 ## v4.4.0 — 2026-12-25
 
 ### Added / 新增
+- **官方简写命令 `csw`**：Unix（软链）、Windows（`csw.cmd`）、`pyproject.toml` 及 bash / zsh / fish / PowerShell 补全全平台同步安装与卸载。
+- **`sessions show <id前缀> [--profile <name>] [--limit N] [--json]`**：查看指定会话的元信息及前后对话预览（默认展示前 3 + 后 3 条真实用户/助手消息），一眼看清当时聊了什么。
 - **`sessions resume <id前缀|--last> [--profile <name>] [Codex args...]`**：支持 UUID 短前缀或 `--last` 跨 `official` 与所有独立 profile 自动定位会话并直接拉起 `codex resume`。
+
+### Fixed / 修复
+- **修复新版 Codex（`response_item` 格式）会话列表「主题」列空白的问题**：兼容新版 `response_item`（`role="user"`）并跳过 `<environment_context>` 等系统上下文包装；同步升级会话缓存版本使旧空白缓存自动失效刷新。
 - **全套会话短前缀匹配与安全消歧**：`sessions resume / copy / move / rename / remove` 均支持 UUID 短前缀；当短前缀或重复 UUID 命中多条记录时，列出所有候选（含 profile / 体积 / 时间 / 主题）并支持 `--profile <name>` 显式消歧。
 - **升级无参数交互菜单 + `last` / `-` 快捷启动**：直接运行 `codex-switcher` 展示 `official` 与全部 profile 的模型、Key 状态和会话数，高亮上次使用的目标并支持直接回车启动；同时新增 `codex-switcher last` 与 `codex-switcher -`（支持原样透传 Codex 参数）。
 - **`import cc-switch` 保留 `http_headers`**：导入 CC Switch 配置时自动提取、测活透传并写入 `[model_providers.<name>]` 的自定义 `http_headers`。

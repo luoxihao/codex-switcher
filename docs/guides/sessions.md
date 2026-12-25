@@ -47,14 +47,21 @@ codex-switcher sessions organize --json  # 机器可读输出
 
 去重时默认保留文件**更大**（大小相同则取**更新**）的那一份；归位时只迁移 `model_provider` 能唯一匹配到现有 Profile 的会话。
 
-## 一键跨 Profile 恢复会话（`resume`）与短前缀匹配
+## 预览会话内容（`show`）与一键恢复（`resume`）
 
-从 v4.4.0 起，`sessions resume / copy / move / rename / remove` 均支持 **UUID 短前缀**（例如前 8 位），不必每次复制完整 36 位 ID：
+从 v4.4.0 起，`sessions` 自动兼容新版 Codex（`response_item`）与旧版格式，列表「主题」列会跳过 `<environment_context>` 等系统上下文并展示首条真实提问；想进一步查看前后聊了什么，用 `sessions show`：
 
 ```sh
-codex-switcher sessions resume 01a2a080                 # 自动定位所属 profile 并恢复
-codex-switcher sessions resume --last                   # 自动恢复所有 profile 里最新一条会话
-codex-switcher sessions resume 01a2a156 -p opencode     # 同 ID 多副本时用 --profile 显式消歧
+csw sessions show 01a2a080                 # 预览元数据 + 前后对话内容（默认 6 条）
+csw sessions show 01a2a156 -p opencode -n 10  # 多副本消歧并展示更多消息
+```
+
+`sessions show / resume / copy / move / rename / remove` 均支持 **UUID 短前缀**（例如前 8 位），不必每次复制完整 36 位 ID：
+
+```sh
+csw sessions resume 01a2a080                 # 自动定位所属 profile 并恢复
+csw sessions resume --last                   # 自动恢复所有 profile 里最新一条会话
+csw sessions resume 01a2a156 -p opencode     # 同 ID 多副本时用 --profile 显式消歧
 ```
 
 当短前缀或同 UUID 在多个 profile 中命中多条记录时，会列出所有候选（Profile、大小、时间、主题）并中止，防止误操作。

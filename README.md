@@ -51,22 +51,25 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 ## 快速开始
 
+> 安装完成后自动提供简写命令 **`csw`**（等价于 `codex-switcher`，且同步支持 bash / zsh / fish / PowerShell Tab 补全）。
+
 ```sh
-codex-switcher list
-codex-switcher show my-api               # 查看 profile 详情（API Key 自动脱敏）
-codex-switcher test                      # 双协议探测 /responses 与 /chat/completions
-codex-switcher test my-api --fix         # 默认模型不可用时自动切换到最快可用 /responses 模型
-codex-switcher test my-api --all-models  # 并发测试该中转站所有模型
-codex-switcher sessions                  # 列出所有 profile 的会话
-codex-switcher sessions resume 01a2a080  # 按 UUID 短前缀自动切 profile 恢复会话
-codex-switcher sessions resume --last    # 自动恢复跨 profile 最近一条会话
-codex-switcher sessions --search 网关    # 按主题 / 目录 / ID / Provider 关键词搜索
-codex-switcher sessions --profile my-api # 只看指定 profile 的会话
-codex-switcher sessions organize         # 预览旧第三方会话归位与重复清理（加 --apply 执行）
-codex-switcher sessions copy <ID前缀> my-api
-codex-switcher sessions rm <ID前缀>
-codex-switcher sessions rename <ID前缀> 新主题
-codex-switcher last                      # 直接重连上次使用的 profile 或 official（别名：-）
+csw list
+csw show my-api               # 查看 profile 详情（API Key 自动脱敏）
+csw test                      # 双协议探测 /responses 与 /chat/completions
+csw test my-api --fix         # 默认模型不可用时自动切换到最快可用 /responses 模型
+csw test my-api --all-models  # 并发测试该中转站所有模型
+csw sessions                  # 列出所有 profile 的会话（含首条对话主题）
+csw sessions show 01a2a080    # 预览会话元数据与前后几轮对话内容
+csw sessions resume 01a2a080  # 按 UUID 短前缀自动切 profile 恢复会话
+csw sessions resume --last    # 自动恢复跨 profile 最近一条会话
+csw sessions --search 网关    # 按主题 / 目录 / ID / Provider 关键词搜索
+csw sessions --profile my-api # 只看指定 profile 的会话
+csw sessions organize         # 预览旧第三方会话归位与重复清理（加 --apply 执行）
+csw sessions copy <ID前缀> my-api
+csw sessions rm <ID前缀>
+csw sessions rename <ID前缀> 新主题
+csw last                      # 直接重连上次使用的 profile 或 official（别名：-）
 codex-switcher stats [--json]
 codex-switcher doctor [--fix] [--json]
 codex-switcher daemon status             # 查看各独立目录后台 app-server 守护进程

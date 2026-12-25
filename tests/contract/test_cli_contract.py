@@ -910,10 +910,43 @@ class CliContractTests(unittest.TestCase):
         info_pe = json.loads(self.log_file.read_text(encoding="utf-8"))
         self.assertEqual(Path(info_pe["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
 
-        # 6) Help & completions for v4.4 commands
+        # 6) sessions show previews response_item conversations (skipping <environment_context>) & honors --limit / --json
+        sid_ri = "01a2c999-1111-2222-3333-444455556666"
+        ri_dir = self.codex_home / "profiles" / "alpha" / "sessions" / "2026" / "12" / "25"
+        ri_dir.mkdir(parents=True, exist_ok=True)
+        ri_path = ri_dir / f"rollout-2026-12-25-{sid_ri}.jsonl"
+        ri_lines = [
+            json.dumps({"type": "session_meta", "payload": {"id": sid_ri, "cwd": "/repo/app", "model_provider": "alpha", "timestamp": "2026-12-25T10:00:00Z"}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context><cwd>/repo/app</cwd></environment_context>"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "第一轮真实提问"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "第一轮助手回复"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "第二轮追问"}]}}),
+            json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "最终结论回复"}]}}),
+        ]
+        ri_path.write_text("\n".join(ri_lines) + "\n", encoding="utf-8")
+
+        r_ls_ri = self.run_cli("sessions", "--profile", "alpha")
+        self.assertEqual(r_ls_ri.returncode, 0, r_ls_ri.stderr)
+        self.assertIn("第一轮真实提问", r_ls_ri.stdout)
+        self.assertNotIn("<environment_context>", r_ls_ri.stdout)
+
+        r_show = self.run_cli("sessions", "show", "01a2c999", "--limit", "2")
+        self.assertEqual(r_show.returncode, 0, r_show.stderr + r_show.stdout)
+        self.assertIn("第一轮真实提问", r_show.stdout)
+        self.assertIn("最终结论回复", r_show.stdout)
+        self.assertIn("中间省略 2 条消息", r_show.stdout)
+
+        r_show_j = self.run_cli("sessions", "show", "01a2c999", "--json")
+        self.assertEqual(r_show_j.returncode, 0, r_show_j.stderr)
+        show_payload = json.loads(r_show_j.stdout)
+        self.assertEqual(show_payload["total_messages"], 4)
+        self.assertEqual(show_payload["topic"], "第一轮真实提问")
+
+        # 7) Help & completions for v4.4 commands
         for hargs, needle in [
             (("last", "--help"), "codex-switcher -"),
             (("sessions", "resume", "--help"), "--last"),
+            (("sessions", "show", "--help"), "--limit"),
         ]:
             rh = self.run_cli(*hargs)
             self.assertEqual(rh.returncode, 0, f"{hargs}: {rh.stderr}")
@@ -922,6 +955,7 @@ class CliContractTests(unittest.TestCase):
 
         for cargs, expected in [
             ((), "last"),
+            (("sessions", "s"), "show"),
             (("sessions", "r"), "resume"),
             (("sessions", "resume", "--l"), "--last"),
         ]:
