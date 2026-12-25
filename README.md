@@ -58,12 +58,15 @@ codex-switcher test                      # 双协议探测 /responses 与 /chat/
 codex-switcher test my-api --fix         # 默认模型不可用时自动切换到最快可用 /responses 模型
 codex-switcher test my-api --all-models  # 并发测试该中转站所有模型
 codex-switcher sessions                  # 列出所有 profile 的会话
+codex-switcher sessions resume 01a2a080  # 按 UUID 短前缀自动切 profile 恢复会话
+codex-switcher sessions resume --last    # 自动恢复跨 profile 最近一条会话
 codex-switcher sessions --search 网关    # 按主题 / 目录 / ID / Provider 关键词搜索
 codex-switcher sessions --profile my-api # 只看指定 profile 的会话
 codex-switcher sessions organize         # 预览旧第三方会话归位与重复清理（加 --apply 执行）
-codex-switcher sessions copy <会话ID> my-api
-codex-switcher sessions rm <会话ID>
-codex-switcher sessions rename <会话ID> 新主题
+codex-switcher sessions copy <ID前缀> my-api
+codex-switcher sessions rm <ID前缀>
+codex-switcher sessions rename <ID前缀> 新主题
+codex-switcher last                      # 直接重连上次使用的 profile 或 official（别名：-）
 codex-switcher stats [--json]
 codex-switcher doctor [--fix] [--json]
 codex-switcher daemon status             # 查看各独立目录后台 app-server 守护进程

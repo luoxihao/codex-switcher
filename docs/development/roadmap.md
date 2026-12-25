@@ -1,30 +1,26 @@
 # 路线图
 
-> 维护者文档：记录平台状态与下一步。返回 [README](../../README.md)。
+> 维护者文档：记录平台状态、已交付里程碑与后续规划。返回 [README](../../README.md)。
 
-## 状态
+## 平台状态
 
-| 平台 | 状态 |
-| --- | --- |
-| Linux | 已完成并测试 |
-| Windows | 实现和自动化测试已完成，待发布集成 |
-| macOS | POSIX 实现可复用，待 Intel / Apple Silicon 真机验证 |
+| 平台 | 运行要求 | CI 覆盖 | 发布产物 | 状态 |
+| --- | --- | --- | --- | --- |
+| Linux | Python 3.8+ | Ubuntu × Python 3.10 / 3.12 + 真实 Codex 冒烟 | `.tar.gz` / `.whl` / `SHA256SUMS.txt` | 稳定可用 |
+| macOS | Python 3.8+ | macOS × Python 3.10 / 3.12 | `.tar.gz` / `.whl` / `SHA256SUMS.txt` | CI 持续验证 |
+| Windows | Python 3.8+ | Windows × Python 3.10 / 3.12 | `.zip` / `.whl` / `SHA256SUMS.txt` | 稳定可用 |
 
-## 已交付
+## 已交付里程碑
 
-- 根目录安装入口兼容 Linux/macOS `sh install.sh` 与 Windows PowerShell 入口。
-- Unix 与 Windows 实现迁移到 `platforms/`。
-- Windows 支持 `create`、`edit`、`sync-models`、`delete`、`official`、`vscode` 与 Profile 启动。
-- 文档按读者任务重组，README 只保留入口概览。
+- **v4.0.0**：Unix / Windows 核心统一重构为零依赖 Python 3.8+ 标准库（`src/codex_switcher/`），按 Profile 隔离 `CODEX_HOME`，补齐三平台单元与黑盒契约测试。
+- **v4.1.0**：`show`（Key 脱敏）、双协议 `test --fix`、`sessions --search` / `organize [--apply]` 与统一 `--json` 输出。
+- **v4.2.0 – v4.2.1**：中英文双语分组 `--help` 与子命令级帮助、自动 Release workflow；彻底修复 `OpenAI` 中转站官方认证劫持、`requires_openai_auth` 弹窗与 `state_5.sqlite` 迁移问题。
+- **v4.3.0**：`doctor --fix` 与废弃键清理、`daemon <status|stop>`、`import cc-switch`（只读 SQLite）、`http_headers` 透传、会话 mtime 缓存、`pyproject.toml`、`ruff` lint 与真实 Codex CLI 冒烟 CI。
+- **v4.4.0**：`sessions` 全套短前缀匹配 + `--profile` 消歧、`sessions resume <前缀|--last>`、交互菜单升级与 `last` / `-` 快捷启动、`import cc-switch` 保留 `http_headers`、Release 版本校验与 `.whl` / `SHA256SUMS.txt` 打包。
 
-## 下一步
+## 后续候选方向
 
-1. 完成发布集成，把 Windows 实现纳入发布产物或发布检查。
-2. 在 Intel 和 Apple Silicon macOS 上验证安装、`sync-models`、`/model` 切换。
-3. 根据真机结果补充 macOS 已知问题和安装说明。
-
-## 平台验收标准
-
-- 每个平台跑通 `create` → `edit`（填写 base_url + Key）→ 自动同步模型目录 → `/model` 可列出并切换模型。
-- `CODEX_SWITCHER_NO_AUTO_SYNC=1` 能关闭自动同步。
-- 关键错误（404 / 401 / 空列表 / 无可用元数据模板）有明确提示。
+1. 跨机器配置备份与恢复：`export` / `import`（默认脱敏，显式 `--include-keys` 按 600 权限落盘）。
+2. 只读版本更新检查：`codex-switcher update --check`。
+3. 在 macOS（Intel / Apple Silicon）真机补充 VS Code 与补全使用反馈。
+4. 完善 `pipx` / `uv tool` 安装方式文档与发布渠道。

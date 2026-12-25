@@ -47,19 +47,32 @@ codex-switcher sessions organize --json  # 机器可读输出
 
 去重时默认保留文件**更大**（大小相同则取**更新**）的那一份；归位时只迁移 `model_provider` 能唯一匹配到现有 Profile 的会话。
 
+## 一键跨 Profile 恢复会话（`resume`）与短前缀匹配
+
+从 v4.4.0 起，`sessions resume / copy / move / rename / remove` 均支持 **UUID 短前缀**（例如前 8 位），不必每次复制完整 36 位 ID：
+
+```sh
+codex-switcher sessions resume 01a2a080                 # 自动定位所属 profile 并恢复
+codex-switcher sessions resume --last                   # 自动恢复所有 profile 里最新一条会话
+codex-switcher sessions resume 01a2a156 -p opencode     # 同 ID 多副本时用 --profile 显式消歧
+```
+
+当短前缀或同 UUID 在多个 profile 中命中多条记录时，会列出所有候选（Profile、大小、时间、主题）并中止，防止误操作。
+
 ## 跨 Profile 复制 / 移动会话
 
 当某个供应商额度用完或想换模型接着聊某条会话时，可以用 `copy`（保留原会话）或 `move`（移动）把会话迁到另一个 Profile（支持 `official`）：
 
 ```sh
-codex-switcher sessions copy <会话ID> loctek_gate
-codex-switcher sessions move <会话ID> official
+codex-switcher sessions copy 01a2a080 loctek_gate
+codex-switcher sessions move 01a2a080 official
+codex-switcher sessions move 01a2a156 loctek_gate --profile official
 ```
 
-迁移时会自动复制自定义主题文件（`*.jsonl.name`），并把新会话中 `session_meta.payload.model_provider` 更新为目标 Profile 的 `model_provider`，随后直接执行提示的恢复命令即可：
+迁移时会自动复制自定义主题文件（`*.jsonl.name`）、更新 `session_meta.payload.model_provider` 与目标 `state_5.sqlite` 中的 `threads.model_provider`，随后直接恢复即可：
 
 ```sh
-codex-switcher loctek_gate resume <会话ID>
+codex-switcher sessions resume 01a2a080
 ```
 
 ## 删除与重命名会话

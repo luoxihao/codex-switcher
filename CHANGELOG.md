@@ -1,5 +1,19 @@
 # Changelog
 
+## v4.4.0 — 2026-12-25
+
+### Added / 新增
+- **`sessions resume <id前缀|--last> [--profile <name>] [Codex args...]`**：支持 UUID 短前缀或 `--last` 跨 `official` 与所有独立 profile 自动定位会话并直接拉起 `codex resume`。
+- **全套会话短前缀匹配与安全消歧**：`sessions resume / copy / move / rename / remove` 均支持 UUID 短前缀；当短前缀或重复 UUID 命中多条记录时，列出所有候选（含 profile / 体积 / 时间 / 主题）并支持 `--profile <name>` 显式消歧。
+- **升级无参数交互菜单 + `last` / `-` 快捷启动**：直接运行 `codex-switcher` 展示 `official` 与全部 profile 的模型、Key 状态和会话数，高亮上次使用的目标并支持直接回车启动；同时新增 `codex-switcher last` 与 `codex-switcher -`（支持原样透传 Codex 参数）。
+- **`import cc-switch` 保留 `http_headers`**：导入 CC Switch 配置时自动提取、测活透传并写入 `[model_providers.<name>]` 的自定义 `http_headers`。
+- **Release 与测试加固**：
+  - `.github/workflows/release.yml` 增加 tag 与 `__version__` / `pyproject.toml` 一致性校验、`ruff` 检查、打包 `pyproject.toml`、构建 Python `.whl` 并生成 `SHA256SUMS.txt`。
+  - 真实 Codex 冒烟测试新增「官方会话短前缀 `move` 到 `OpenAI` 中转站（含旧 `state_5.sqlite` 小写记录）后再 `exec resume`」端到端用例。
+  - 新增仓库多处版本号一致性单元测试与 Windows 安装脚本版本断言；同步 `docs/development/roadmap.md`。
+
+---
+
 ## v4.3.0 — 2026-12-25
 
 ### Added / 新增
