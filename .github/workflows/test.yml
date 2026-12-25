@@ -6,6 +6,19 @@ on:
     branches: [develop, main, "refactor/**", "feat/**"]
 
 jobs:
+  lint:
+    name: ruff lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff and lint Python sources
+        run: |
+          python3 -m pip install --upgrade ruff
+          ruff check src tests
+
   unit-and-contract:
     name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
@@ -32,3 +45,19 @@ jobs:
         shell: pwsh
         run: |
           .\platforms\windows\tests\run-tests.ps1
+
+  real-codex-smoke:
+    name: real codex CLI smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install @openai/codex and run smoke test
+        run: |
+          npm install -g @openai/codex
+          python3 -m unittest discover -s tests/integration -v
