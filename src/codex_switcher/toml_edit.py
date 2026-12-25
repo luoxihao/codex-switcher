@@ -38,8 +38,79 @@ def _strip_comment(raw: str) -> str:
     return raw.rstrip()
 
 
+def _split_inline_pairs(inner: str) -> List[str]:
+    """Split comma-separated entries inside `{ ... }`, respecting quotes and nesting."""
+    parts: List[str] = []
+    cur: List[str] = []
+    in_quote: Optional[str] = None
+    escaped = False
+    depth = 0
+    for ch in inner:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            cur.append(ch)
+            escaped = True
+            continue
+        if in_quote:
+            cur.append(ch)
+            if ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'"):
+            in_quote = ch
+            cur.append(ch)
+        elif ch == "{":
+            depth += 1
+            cur.append(ch)
+        elif ch == "}":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == "," and depth == 0:
+            item = "".join(cur).strip()
+            if item:
+                parts.append(item)
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _parse_inline_table(val: str) -> Dict[str, Any]:
+    inner = val[1:-1].strip()
+    if not inner:
+        return {}
+    result: Dict[str, Any] = {}
+    for entry in _split_inline_pairs(inner):
+        mkv = _KEY_VAL_RE.match(entry)
+        if not mkv:
+            continue
+        raw_key = mkv.group(1).strip()
+        value = _parse_scalar(mkv.group(2))
+        if "." in raw_key and raw_key[0] not in ('"', "'"):
+            keys = [_unquote_key(p) for p in _split_section_path(raw_key)]
+            target = result
+            for part in keys[:-1]:
+                nxt = target.get(part)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    target[part] = nxt
+                target = nxt
+            target[keys[-1]] = value
+        else:
+            result[_unquote_key(raw_key)] = value
+    return result
+
+
 def _parse_scalar(raw: str) -> Any:
     val = _strip_comment(raw).strip()
+    if len(val) >= 2 and val[0] == "{" and val[-1] == "}":
+        return _parse_inline_table(val)
     if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
         inner = val[1:-1]
         return (
@@ -259,3 +330,57 @@ def split_sections(text: str) -> Tuple[List[str], List[Tuple[str, List[str]]]]:
     else:
         sections.append((cur_name.strip(), cur_lines))
     return header, sections
+
+
+def get_provider_headers(path: Union[str, Path]) -> Dict[str, str]:
+    """Read string headers from `[model_providers.<active>.http_headers]`."""
+    data = load_toml(path)
+    providers = data.get("model_providers")
+    if not isinstance(providers, dict):
+        return {}
+    active = data.get("model_provider")
+    table = providers.get(active) if isinstance(active, str) else None
+    if not isinstance(table, dict):
+        for candidate in providers.values():
+            if isinstance(candidate, dict):
+                table = candidate
+                break
+    if not isinstance(table, dict):
+        return {}
+    raw_headers = table.get("http_headers")
+    if not isinstance(raw_headers, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in raw_headers.items()
+        if isinstance(k, str) and isinstance(v, (str, int, float, bool)) and str(v)
+    }
+
+
+def remove_top_level_keys(path: Union[str, Path], keys: Tuple[str, ...]) -> List[str]:
+    """Remove specified top-level keys while preserving comments and sections.
+
+    Returns the list of key names that were removed.
+    """
+    target = Path(path)
+    if not target.is_file():
+        return []
+    key_set = set(keys)
+    text = target.read_text(encoding="utf-8")
+    removed: List[str] = []
+    out: List[str] = []
+    in_section = False
+    for line in text.splitlines(keepends=True):
+        if not in_section and _SECTION_RE.match(line):
+            in_section = True
+        if not in_section:
+            mkv = _KEY_VAL_RE.match(line)
+            if mkv:
+                k = _unquote_key(mkv.group(1))
+                if k in key_set:
+                    removed.append(k)
+                    continue
+        out.append(line)
+    if removed:
+        write_text_atomic(target, "".join(out), mode=0o600)
+    return removed
