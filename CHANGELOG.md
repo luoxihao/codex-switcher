@@ -1,5 +1,22 @@
 # Changelog
 
+## v4.3.0 — 2026-12-25
+
+### Added / 新增
+- **`doctor --fix` 与废弃键清理**：`create` 模板不再写入新版 Codex 已忽略的 `disable_response_storage`、`network_access`、`windows_wsl_setup_acknowledged`；`doctor` 检测上述废弃键、`model_provider = "OpenAI"` + `requires_openai_auth = true` 冲突、遗留 `auth.json` 软链、过期 `app-server` PID 以及旧版 `codex-switcher-vscode/` 目录。`--fix` 在修改前自动备份 `.bak`，绝不自动删除 `codex-switcher-vscode/`。
+- **`daemon <status|stop> [profile] [--json]`**：跨平台查看或停止各独立目录后台 `app-server` 守护进程，并清理过期 PID 文件。
+- **`import cc-switch [--db <path>] [--probe] [--apply] [--json]`**：以严格只读 SQLite URI（`?mode=ro`）导入 CC Switch 中的非官方 Codex 供应商配置，默认 dry-run 预览，自动跳过官方、重复与缺失 Key 的条目，JSON 永不输出明文 Key。
+- **自定义 `http_headers` 透传**：`sync-models` 与 `test` 自动读取并透传 `[model_providers.<active>.http_headers]`。
+- **`pyproject.toml`**：新增 PEP 621 标准包配置（零依赖，`requires-python >= 3.8`、`codex-switcher` 控制台入口与 `[tool.ruff]` 配置），与 `install.sh` / `install.ps1` 并存。
+- **CI 质量门槛**：`.github/workflows/test.yml` 新增 `ruff check src tests` lint 检查任务，以及安装真实 `@openai/codex` 对接本地 mock `/v1/responses` 的端到端冒烟测试任务（`tests/integration/test_real_codex_smoke.py`）。
+
+### Refactored / 重构
+- 拆分 `profiles.py` → `profiles.py` + `doctor.py`，保留 `profiles.run_doctor` 兼容导出。
+- 拆分 `sessions.py` → `sessions.py` + `sessions_store.py`，新增按 `(size, mtime_ns, name_mtime_ns)` 失效的元数据缓存（`<codex_home>/cache/codex-switcher-sessions.json`）。
+- `homes.py` 复用 `daemon.find_running_daemon_pids`，消除重复实现并提示 `codex-switcher daemon stop <name>`。
+
+---
+
 ## v4.2.1 — 2026-12-24
 
 ### Fixed / 修复
