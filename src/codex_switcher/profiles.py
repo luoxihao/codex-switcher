@@ -42,6 +42,7 @@ RESERVED_NAMES = frozenset(
         "default",
         "reset",
         "restore",
+        "last",
         "help",
         "version",
         "completion",

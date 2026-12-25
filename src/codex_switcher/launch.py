@@ -6,7 +6,7 @@ import subprocess
 from typing import Dict, List, Optional
 
 from .catalog import sync_models
-from .errors import SwitcherError
+from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import find_codex, find_vscode, get_codex_home, get_profile_config_path, get_proxy_config_path, is_windows
 from .profiles import get_catalog_name, is_official_alias, reject_reserved_name, validate_name
@@ -70,6 +70,43 @@ def _exec_or_run(cmd: List[str], env: Dict[str, str]) -> int:
     return 0  # pragma: no cover - execvpe replaces process
 
 
+def _last_state_path(codex_home: Path) -> Path:
+    return codex_home / "cache" / "codex-switcher-last"
+
+
+def get_last_target(codex_home: Optional[Path] = None) -> str:
+    """Return the last launched target ('official' or profile name), or empty string."""
+    home = codex_home or get_codex_home()
+    path = _last_state_path(home)
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_last_target(target: str, codex_home: Optional[Path] = None) -> None:
+    """Persist the last launched target (best-effort, never blocks launch)."""
+    home = codex_home or get_codex_home()
+    try:
+        write_text_atomic(_last_state_path(home), target.strip() + "\n", mode=0o600)
+    except OSError:
+        pass
+
+
+def launch_last(extra_args: List[str], codex_home: Optional[Path] = None) -> int:
+    home = codex_home or get_codex_home()
+    last = get_last_target(home)
+    if not last:
+        raise SwitcherError("还没有上次启动记录；请先运行 codex-switcher <profile> 或 codex-switcher official。")
+    if is_official_alias(last):
+        return launch_official(extra_args, home)
+    if not get_profile_config_path(home, last).is_file():
+        raise SwitcherError(f"上次使用的 profile '{last}' 已不存在；请运行 codex-switcher 重新选择。")
+    return launch_profile(last, extra_args, home)
+
+
 def launch_official(extra_args: List[str], codex_home: Optional[Path] = None) -> int:
     home = codex_home or get_codex_home()
     codex_bin = find_codex()
@@ -79,6 +116,7 @@ def launch_official(extra_args: List[str], codex_home: Optional[Path] = None) ->
     _clear_provider_env(env)
     _apply_official_proxy(env)
     env["CODEX_HOME"] = str(home)
+    save_last_target("official", home)
     print("已清理第三方 Provider 环境，正在使用官方 OpenAI Codex。")
     cmd = [codex_bin, "-c", 'model_provider="openai"'] + list(extra_args)
     return _exec_or_run(cmd, env)
@@ -118,6 +156,7 @@ def launch_profile(name: str, extra_args: List[str], codex_home: Optional[Path] 
         p_home = prepare_profile_home(home, name)
         env["CODEX_HOME"] = str(p_home)
         cmd = [codex_bin] + args
+    save_last_target(name, home)
     return _exec_or_run(cmd, env)
 
 

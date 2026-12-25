@@ -9,8 +9,9 @@ MAIN_HELP = """codex-switcher — Codex CLI / VS Code 多供应商切换工具 /
   codex-switcher <profile> [--shared] [Codex args...]
 
 启动 / Launch:
-  (无参数 / no args)    交互选择 profile 启动 / Interactively pick a profile and launch Codex
+  (无参数 / no args)    交互选择 official/profile（回车继续上次）/ Interactive picker (Enter=last)
   <profile>             在独立会话空间启动 Codex / Launch profile in isolated CODEX_HOME
+  last, -               启动上次使用的 profile 或 official / Relaunch last used target
   official              使用官方 OpenAI Codex（别名 / aliases: default, reset, restore）
   vscode <profile>      使用独立环境启动 VS Code Codex / Launch VS Code with profile CODEX_HOME
 
@@ -30,6 +31,7 @@ Profile 管理 / Profile Management:
 
 会话管理 / Session Management:
   sessions              列出或搜索跨 profile 会话 / List or search sessions across profiles
+  sessions resume       按 ID 前缀或 --last 自动恢复会话 / Resume session across profiles
   sessions organize     预览/执行旧会话归位与去重 / Preview or apply migration & dedup
   sessions copy         复制会话到目标 profile / Copy session to another profile
   sessions move         移动会话到目标 profile / Move session to another profile
@@ -66,6 +68,17 @@ Profile 管理 / Profile Management:
   <profile> --help is passed through unchanged to Codex CLI."""
 
 SUBCOMMAND_HELP: Dict[str, str] = {
+    "last": """用法 / Usage:
+  codex-switcher last [Codex args...]
+  codex-switcher - [Codex args...]
+
+说明 / Description:
+  直接重新启动上一次使用的 profile 或 official，支持原样透传 Codex 参数。
+  Relaunches the most recently used profile or official, passing through Codex args.
+
+示例 / Examples:
+  codex-switcher last
+  codex-switcher - resume --last""",
     "official": """用法 / Usage:
   codex-switcher official [Codex args...]
   别名 / Aliases: default, reset, restore
@@ -274,13 +287,14 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher import cc-switch --probe --apply""",
     "sessions": """用法 / Usage:
   codex-switcher sessions [--profile <name>] [--search <keyword>] [--json]
-  codex-switcher sessions <organize|copy|move|rename|remove> ...
+  codex-switcher sessions <resume|organize|copy|move|rename|remove> ...
 
 说明 / Description:
-  跨官方与全部独立 profile 目录查看、搜索、归位、去重、迁移、重命名与删除会话。
-  List, search, organize, deduplicate, transfer, rename, and remove sessions across profiles.
+  跨官方与全部独立 profile 目录查看、搜索、恢复、归位、去重、迁移、重命名与删除会话。
+  List, search, resume, organize, dedup, transfer, rename, and remove sessions across profiles.
 
 子命令 / Subcommands:
+  resume <id|--last>            按短前缀或 --last 自动切 profile 恢复 / Resume across profiles
   organize [--apply] [--json]   预览/执行旧会话归位与重复清理 / Migrate & dedup sessions
   copy <id> <target-profile>    复制会话到另一 profile / Copy session to another profile
   move <id> <target-profile>    移动会话到另一 profile / Move session to another profile
@@ -288,15 +302,33 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   remove <id> (alias: rm)       删除指定会话 / Delete a session with confirmation
 
 选项 / Options:
-  --profile, -p <name>     按 profile 筛选 / Filter by profile (e.g. official, opencode)
+  --profile, -p <name>     按 profile 筛选或消歧 / Filter or disambiguate duplicate sessions
   --search, -s <keyword>   按主题/目录/ID/Provider 关键词搜索 / Case-insensitive search
   --json                   输出机器可读 JSON / Output machine-readable JSON
 
 示例 / Examples:
   codex-switcher sessions
-  codex-switcher sessions --profile opencode
+  codex-switcher sessions resume 01a2a080
+  codex-switcher sessions resume --last
   codex-switcher sessions --search 网关 --json
-  codex-switcher help sessions organize""",
+  codex-switcher help sessions resume""",
+    "sessions resume": """用法 / Usage:
+  codex-switcher sessions resume <id-or-prefix> [--profile <name>] [Codex args...]
+  codex-switcher sessions resume --last [--profile <name>] [Codex args...]
+
+说明 / Description:
+  跨 official 与所有独立 profile 自动定位会话（支持 UUID 短前缀），并用对应 profile 调起 `codex resume`。
+  若同 ID 存在于多个 profile 或短前缀命中多条记录，会列出候选并提示加 `--profile <name>` 消歧。
+  Locates a session across all profiles (by full UUID, unique prefix, or --last) and runs `codex resume`.
+
+选项 / Options:
+  --last               恢复最近修改的一条会话 / Resume the most recently modified session
+  --profile, -p <name> 限定所属 profile 或消歧 / Scope to a profile or disambiguate duplicates
+
+示例 / Examples:
+  codex-switcher sessions resume 01a2a080
+  codex-switcher sessions resume 01a2a156 --profile opencode
+  codex-switcher sessions resume --last""",
     "sessions organize": """用法 / Usage:
   codex-switcher sessions organize [--apply] [--json]
 
@@ -377,6 +409,7 @@ SUBCOMMAND_HELP: Dict[str, str] = {
 }
 
 _ALIASES: Dict[str, str] = {
+    "-": "last",
     "default": "official",
     "reset": "official",
     "restore": "official",
@@ -388,6 +421,7 @@ _ALIASES: Dict[str, str] = {
 HELP_TOPICS: Tuple[str, ...] = tuple(
     sorted(
         {
+            "last",
             "official",
             "vscode",
             "list",
