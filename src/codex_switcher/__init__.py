@@ -1,3 +1,3 @@
 """codex-switcher: Cross-platform manager and launcher for Codex CLI & VS Code."""
 
-__version__ = "4.3.0"
+__version__ = "4.4.0"
