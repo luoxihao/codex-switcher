@@ -232,7 +232,7 @@ def test_profiles(args: list, codex_home: Optional[Path] = None) -> int:
                 if not as_json:
                     print(f"  [FIXED] 已自动将 {name} 的默认模型切换为最快可用模型：{new_model} ({best['responses_ms']}ms)")
             elif not as_json:
-                print(f"  [警告] 目录内没有可用于 /responses 的替代模型，保持原配置不变。")
+                print("  [警告] 目录内没有可用于 /responses 的替代模型，保持原配置不变。")
 
         if not entry["ok"]:
             failures += 1
