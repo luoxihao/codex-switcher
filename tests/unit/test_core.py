@@ -339,6 +339,7 @@ class CoreLogicTests(unittest.TestCase):
             self.assertIn("用法 / Usage", text)
             self.assertIn("说明 / Description", text)
         for nested in (
+            ["sessions", "resume"],
             ["sessions", "organize"],
             ["sessions", "copy"],
             ["sessions", "move"],
@@ -571,6 +572,136 @@ class V43FeatureTests(unittest.TestCase):
         self.assertEqual(data2["imported"], ["gw"])
         self.assertTrue((self.tmp / "gw.config.toml").is_file())
         self.assertIn("requires_openai_auth = false", (self.tmp / "gw.config.toml").read_text(encoding="utf-8"))
+
+
+class V44FeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cs-unit-v44-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_version_consistency_across_repo(self):
+        import re
+        import codex_switcher
+
+        ver = codex_switcher.__version__
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        m_py = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
+        self.assertIsNotNone(m_py)
+        self.assertEqual(m_py.group(1), ver)
+
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        m_cl = re.search(r"(?m)^## v([0-9]+\.[0-9]+\.[0-9]+)", changelog)
+        self.assertIsNotNone(m_cl)
+        self.assertEqual(m_cl.group(1), ver)
+
+        unix_test = (REPO_ROOT / "platforms" / "unix" / "tests" / "run-tests.sh").read_text(encoding="utf-8")
+        self.assertIn(ver, unix_test)
+        win_test = (REPO_ROOT / "platforms" / "windows" / "tests" / "run-tests.ps1").read_text(encoding="utf-8")
+        self.assertIn(ver.replace(".", r"\."), win_test)
+
+    def test_resolve_session_prefix_and_disambiguation(self):
+        from codex_switcher.sessions_store import resolve_session
+
+        def write_s(base, sid, prov, topic):
+            d = base / "sessions" / "2026" / "12" / "25"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"rollout-2026-12-25-{sid}.jsonl"
+            f.write_text(
+                json.dumps(
+                    {
+                        "type": "session_meta",
+                        "payload": {"session_id": sid, "model_provider": prov, "timestamp": "2026-12-25T01:00:00Z"},
+                    }
+                )
+                + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": topic}})
+                + "\n",
+                encoding="utf-8",
+            )
+
+        sid_a = "01a2a080-1111-2222-3333-444455556666"
+        sid_b = "01a2a081-1111-2222-3333-444455556666"
+        write_s(self.tmp, sid_a, "openai", "official copy")
+        write_s(self.tmp / "profiles" / "alpha", sid_a, "alpha", "alpha copy")
+        write_s(self.tmp / "profiles" / "beta", sid_b, "beta", "beta unique")
+
+        # Unique short prefix resolves cleanly
+        row_b = resolve_session(self.tmp, "01a2a081")
+        self.assertEqual(row_b["sid"], sid_b)
+        self.assertEqual(row_b["profile"], "beta")
+
+        # Ambiguous prefix lists all candidates
+        with self.assertRaises(SwitcherError) as cm_amb:
+            resolve_session(self.tmp, "01a2a08")
+        self.assertIn(sid_a, str(cm_amb.exception))
+        self.assertIn(sid_b, str(cm_amb.exception))
+
+        # Duplicate UUID across profiles errors without --profile and resolves with --profile
+        with self.assertRaises(SwitcherError) as cm_dup:
+            resolve_session(self.tmp, sid_a)
+        self.assertIn("--profile", str(cm_dup.exception))
+        self.assertIn("official", str(cm_dup.exception))
+        self.assertIn("alpha", str(cm_dup.exception))
+
+        row_alpha = resolve_session(self.tmp, "01a2a080", profile_filter="alpha")
+        self.assertEqual(row_alpha["profile"], "alpha")
+        self.assertEqual(row_alpha["sid"], sid_a)
+
+    def test_cc_switch_import_preserves_http_headers(self):
+        import io
+        import sqlite3
+        from contextlib import redirect_stdout
+        from codex_switcher.cc_switch_import import run_import_cc_switch
+        from codex_switcher.toml_edit import get_provider_headers
+
+        db = self.tmp / "cc-switch.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute(
+                "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, category TEXT, settings_config TEXT, sort_index INT, created_at INT)"
+            )
+            conn.execute(
+                "INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "oc1",
+                    "codex",
+                    "OpenCode Go",
+                    "custom",
+                    json.dumps(
+                        {
+                            "auth": {"OPENAI_API_KEY": "sk-opencode-secret-9999"},
+                            "config": (
+                                'model_provider = "opencode"\n'
+                                'model = "glm-5.3"\n'
+                                "[model_providers.opencode]\n"
+                                'base_url = "https://opencode.ai/v1"\n'
+                                'http_headers = { "x-opencode-session" = "ses-xyz", "X-Org" = "demo" }\n'
+                            ),
+                        }
+                    ),
+                    0,
+                    1,
+                ),
+            )
+            conn.commit()
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_import_cc_switch(["--db", str(db), "--apply", "--json"], codex_home=self.tmp)
+        self.assertEqual(rc, 0)
+        cfg = self.tmp / "opencode-go.config.toml"
+        self.assertTrue(cfg.is_file())
+        self.assertEqual(get_provider_headers(cfg), {"x-opencode-session": "ses-xyz", "X-Org": "demo"})
+
+    def test_last_target_persistence(self):
+        from codex_switcher.launch import get_last_target, save_last_target
+
+        self.assertEqual(get_last_target(self.tmp), "")
+        save_last_target("official", self.tmp)
+        self.assertEqual(get_last_target(self.tmp), "official")
+        save_last_target("codex-5288", self.tmp)
+        self.assertEqual(get_last_target(self.tmp), "codex-5288")
 
 
 if __name__ == "__main__":

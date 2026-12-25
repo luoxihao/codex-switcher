@@ -31,6 +31,8 @@ try {
     $cmdPath = Join-Path $binDir 'codex-switcher.cmd'
     if (-not (Test-Path -LiteralPath $cmdPath -PathType Leaf)) { throw "missing $cmdPath" }
     if (-not (Test-Path -LiteralPath (Join-Path $libDir 'codex_switcher\__main__.py') -PathType Leaf)) { throw 'missing installed python package' }
+    $verOut = & $cmdPath --version
+    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '4\.4\.0') { throw "unexpected version output: $verOut" }
 
     $pyExe = if (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { 'python' }
     $pyArgs = if ($pyExe -eq 'py') { @('-3') } else { @() }
