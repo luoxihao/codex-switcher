@@ -17,33 +17,48 @@ from .profiles import (
     set_profile_model,
     validate_name,
 )
-from .toml_edit import get_toml_string
+from .toml_edit import get_provider_headers, get_toml_string
 
 
-def _probe_responses(base_url: str, key: str, model: str) -> Tuple[bool, int, int, str]:
+def _probe_responses(
+    base_url: str,
+    key: str,
+    model: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Tuple[bool, int, int, str]:
     url = base_url + "/responses"
     payload = {"model": model, "input": "Reply OK only.", "max_output_tokens": 16}
-    ok, st, ms, body = http_request("POST", url, key, payload)
+    ok, st, ms, body = http_request("POST", url, key, payload, extra_headers=extra_headers)
     if not ok and st == 400 and "stream" in body.lower():
         payload["stream"] = True
-        ok, st, ms, body = http_request("POST", url, key, payload)
+        ok, st, ms, body = http_request("POST", url, key, payload, extra_headers=extra_headers)
     return ok, st, ms, ("OK" if ok else short_error_message(body))
 
 
-def _probe_chat(base_url: str, key: str, model: str) -> Tuple[bool, int, int, str]:
+def _probe_chat(
+    base_url: str,
+    key: str,
+    model: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Tuple[bool, int, int, str]:
     url = base_url + "/chat/completions"
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": "Reply OK only."}],
         "max_tokens": 16,
     }
-    ok, st, ms, body = http_request("POST", url, key, payload)
+    ok, st, ms, body = http_request("POST", url, key, payload, extra_headers=extra_headers)
     return ok, st, ms, ("OK" if ok else short_error_message(body))
 
 
-def _probe_model_dual(base_url: str, key: str, model: str) -> Dict[str, object]:
+def _probe_model_dual(
+    base_url: str,
+    key: str,
+    model: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, object]:
     """Probe /responses first, and fall back to /chat/completions on failure."""
-    ok_r, st_r, ms_r, msg_r = _probe_responses(base_url, key, model)
+    ok_r, st_r, ms_r, msg_r = _probe_responses(base_url, key, model, extra_headers=extra_headers)
     result: Dict[str, object] = {
         "model": model,
         "responses_ok": ok_r,
@@ -56,7 +71,7 @@ def _probe_model_dual(base_url: str, key: str, model: str) -> Dict[str, object]:
         "chat_message": None,
     }
     if not ok_r:
-        ok_c, st_c, ms_c, msg_c = _probe_chat(base_url, key, model)
+        ok_c, st_c, ms_c, msg_c = _probe_chat(base_url, key, model, extra_headers=extra_headers)
         result["chat_ok"] = ok_c
         result["chat_status"] = st_c
         result["chat_ms"] = ms_c
@@ -106,6 +121,7 @@ def test_profiles(args: list, codex_home: Optional[Path] = None) -> int:
         base_url = get_toml_string(p_path, "base_url").rstrip("/")
         model = get_toml_string(p_path, "model")
         key = resolve_profile_key(p_path)
+        extra_headers = get_provider_headers(p_path)
 
         entry: Dict[str, object] = {
             "name": name,
@@ -129,7 +145,7 @@ def test_profiles(args: list, codex_home: Optional[Path] = None) -> int:
             report_items.append(entry)
             continue
 
-        ok_m, st_m, ms_m, body_m = http_request("GET", base_url + "/models", key)
+        ok_m, st_m, ms_m, body_m = http_request("GET", base_url + "/models", key, extra_headers=extra_headers)
         if ok_m:
             try:
                 cnt = len(json.loads(body_m).get("data") or [])
@@ -155,7 +171,7 @@ def test_profiles(args: list, codex_home: Optional[Path] = None) -> int:
             report_items.append(entry)
             continue
 
-        default_res = _probe_model_dual(base_url, key, model)
+        default_res = _probe_model_dual(base_url, key, model, extra_headers=extra_headers)
         entry["default_result"] = default_res
         if default_res["responses_ok"]:
             entry["ok"] = True
@@ -186,7 +202,7 @@ def test_profiles(args: list, codex_home: Optional[Path] = None) -> int:
                 if not as_json:
                     print(f"  测试目录内其余 {len(mslugs)} 个模型：")
                 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-                    futs = [(s, ex.submit(_probe_model_dual, base_url, key, s)) for s in mslugs]
+                    futs = [(s, ex.submit(_probe_model_dual, base_url, key, s, extra_headers)) for s in mslugs]
                     for s, fut in futs:
                         r2 = fut.result()
                         others_results.append(r2)

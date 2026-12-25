@@ -20,6 +20,8 @@ TOP_LEVEL_COMMANDS = (
     "sessions",
     "model",
     "doctor",
+    "daemon",
+    "import",
     "stats",
     "test",
     "show",
@@ -51,6 +53,8 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
             return list(HELP_TOPICS)
         if len(words) == 3 and words[1] == "sessions":
             return ["organize", "copy", "move", "rename", "remove", "rm"]
+        if len(words) == 3 and words[1] == "import":
+            return ["cc-switch"]
         return []
     if first == "list":
         return ["--json"] if len(words) == 2 else []
@@ -58,9 +62,23 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return list_profiles(home) if len(words) == 2 else []
     if first == "doctor":
         if len(words) == 2:
-            return ["--json"] + list_profiles(home)
-        if len(words) == 3:
+            return ["--fix", "--json"] + list_profiles(home)
+        if len(words) in (3, 4):
+            return ["--fix", "--json"]
+        return []
+    if first == "daemon":
+        if len(words) == 2:
+            return ["status", "stop", "--json"]
+        if len(words) == 3 and words[1] in ("status", "stop"):
+            return ["official", "--json"] + list_profiles(home)
+        if len(words) == 4 and words[1] in ("status", "stop"):
             return ["--json"]
+        return []
+    if first == "import":
+        if len(words) == 2:
+            return ["cc-switch"]
+        if words[1] == "cc-switch":
+            return ["--db", "--probe", "--apply", "--json"]
         return []
     if first == "show":
         if len(words) == 2:
