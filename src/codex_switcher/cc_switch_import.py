@@ -81,11 +81,23 @@ def read_cc_switch_candidates(db_path: Path, codex_home: Path) -> List[Dict[str,
         parsed = parse_toml(cfg_text)
 
         base_url = ""
+        http_headers: Dict[str, str] = {}
         providers = parsed.get("model_providers")
         if isinstance(providers, dict):
-            for table in providers.values():
-                if isinstance(table, dict) and table.get("base_url"):
+            active_prov = parsed.get("model_provider")
+            selected_table = providers.get(active_prov) if isinstance(active_prov, str) else None
+            tables = [selected_table] if isinstance(selected_table, dict) else []
+            tables.extend(t for t in providers.values() if isinstance(t, dict) and t is not selected_table)
+            for table in tables:
+                if table.get("base_url"):
                     base_url = str(table["base_url"]).rstrip("/")
+                    raw_hdrs = table.get("http_headers")
+                    if isinstance(raw_hdrs, dict):
+                        http_headers = {
+                            str(k): str(v)
+                            for k, v in raw_hdrs.items()
+                            if isinstance(k, str) and isinstance(v, (str, int, float, bool)) and str(v)
+                        }
                     break
         default_model = str(parsed.get("model") or "").strip()
         catalog_models: List[str] = []
@@ -121,6 +133,7 @@ def read_cc_switch_candidates(db_path: Path, codex_home: Path) -> List[Dict[str,
                 "model": default_model,
                 "catalog_models": catalog_models,
                 "api_key": api_key,
+                "http_headers": http_headers,
                 "skip_reason": skip_reason,
                 "probe_ok": None,
                 "selected_model": default_model,
@@ -135,7 +148,15 @@ def _write_imported_profile(codex_home: Path, item: Dict[str, object]) -> Path:
     model = str(item["selected_model"] or item["model"] or "gpt-5.5")
     base_url = str(item["base_url"])
     api_key = str(item["api_key"])
+    http_headers = item.get("http_headers") if isinstance(item.get("http_headers"), dict) else {}
     section = f'"{pname}"' if "." in pname else pname
+    headers_line = ""
+    if http_headers:
+        pairs = ", ".join(
+            f"{quote_toml_string(str(k))} = {quote_toml_string(str(v))}"
+            for k, v in http_headers.items()
+        )
+        headers_line = f"http_headers = {{ {pairs} }}\n"
     content = (
         f"model_provider = {quote_toml_string(pname)}\n"
         f"model = {quote_toml_string(model)}\n"
@@ -149,6 +170,7 @@ def _write_imported_profile(codex_home: Path, item: Dict[str, object]) -> Path:
         'wire_api = "responses"\n'
         "requires_openai_auth = false\n"
         f"experimental_bearer_token = {quote_toml_string(api_key)}\n"
+        f"{headers_line}"
     )
     write_text_atomic(target, content, mode=0o600)
     return target
@@ -191,8 +213,9 @@ def run_import_cc_switch(args: List[str], codex_home: Optional[Path] = None) -> 
         if probe:
             models_to_try = list(item["catalog_models"]) or ([str(item["model"])] if item["model"] else [])
             working = None
+            extra_hdrs = item.get("http_headers") if isinstance(item.get("http_headers"), dict) else None
             for m in models_to_try:
-                res = _probe_model_dual(str(item["base_url"]), str(item["api_key"]), m)
+                res = _probe_model_dual(str(item["base_url"]), str(item["api_key"]), m, extra_headers=extra_hdrs or None)
                 if res["responses_ok"]:
                     working = m
                     break
@@ -239,7 +262,7 @@ def run_import_cc_switch(args: List[str], codex_home: Optional[Path] = None) -> 
         print("在 CC Switch 数据库中没有找到可导入的非官方 Codex 配置。")
         return 0
 
-    mode_label = "已执行导入" if apply else "预览模式（不修改文件，加 --apply 才会写入）"
+    mode_label = "已执行导入" if apply else "预览模式：不修改文件，加 --apply 才会写入"
     print(f"== CC Switch 导入（{mode_label}）==")
     reason_map = {
         "already_exists_same_endpoint": "已存在相同地址与 Key",
