@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .errors import write_text_atomic
+from .errors import SwitcherError, write_text_atomic
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _FOLDER_DATE_RE = re.compile(r"[\\/]sessions[\\/](\d{4})[\\/](\d{2})[\\/](\d{2})[\\/]")
@@ -228,6 +228,51 @@ def filter_sessions(rows: List[Dict], search: str = "") -> List[Dict]:
         or needle in r["provider"].lower()
         or needle in r["profile"].lower()
     ]
+
+
+def find_sessions(
+    codex_home: Path,
+    query: str,
+    profile_filter: Optional[str] = None,
+) -> List[Dict]:
+    """Find sessions matching an exact session ID or a unique/ambiguous ID prefix."""
+    q = (query or "").strip().lower()
+    if not q:
+        return []
+    rows = scan_sessions(codex_home, profile_filter=profile_filter)
+    exact = [r for r in rows if r["sid"].lower() == q]
+    if exact:
+        return sorted(exact, key=lambda r: (r["profile"], r["sid"]))
+    prefixed = [r for r in rows if r["sid"].lower().startswith(q)]
+    return sorted(prefixed, key=lambda r: (r["profile"], r["sid"]))
+
+
+def resolve_session(
+    codex_home: Path,
+    query: str,
+    profile_filter: Optional[str] = None,
+) -> Dict:
+    """Resolve a session ID or prefix to a single session; error with candidates on ambiguity."""
+    matches = find_sessions(codex_home, query, profile_filter=profile_filter)
+    if not matches:
+        suffix = f"（profile={profile_filter}）" if profile_filter else ""
+        raise SwitcherError(f"未找到会话：{query}{suffix}")
+    if len(matches) == 1:
+        return matches[0]
+
+    lines = [f"会话 '{query}' 匹配到多条记录（共 {len(matches)} 条）："]
+    for r in matches:
+        ts_short = (r["sort_ts"] or "未知")[:16].replace("T", " ")
+        topic = r["topic"] or "（无主题）"
+        lines.append(
+            f"  - [{r['profile']}] {r['sid']}  ({r['size'] // 1024}KB, {ts_short})  {topic}"
+        )
+    unique_sids = {r["sid"] for r in matches}
+    if len(unique_sids) == 1:
+        lines.append("请使用 --profile <name> 指定要操作的副本（也可先运行 codex-switcher sessions organize 去重）。")
+    else:
+        lines.append("请提供更长的会话 ID 前缀，或加 --profile <name> 缩小范围。")
+    raise SwitcherError("\n".join(lines))
 
 
 def find_session(codex_home: Path, sid: str) -> Optional[Tuple[str, Path, Path]]:
