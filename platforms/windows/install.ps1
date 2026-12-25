@@ -65,6 +65,7 @@ Get-ChildItem -LiteralPath $srcPkg -Filter '*.py' -File | ForEach-Object {
 Write-Output "已安装核心模块：$destPkg"
 
 Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $binDir 'codex-switcher.cmd') -Force
+Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $binDir 'csw.cmd') -Force
 foreach ($stale in @('codex-switcher-main.ps1', 'codex-switcher.ps1')) {
     $stalePath = Join-Path $binDir $stale
     if (Test-Path -LiteralPath $stalePath -PathType Leaf) {
@@ -72,12 +73,13 @@ foreach ($stale in @('codex-switcher-main.ps1', 'codex-switcher.ps1')) {
         Write-Output "已移除旧版：$stalePath"
     }
 }
-Write-Output "已安装命令：$(Join-Path $binDir 'codex-switcher.cmd')"
+Write-Output "已安装命令：$(Join-Path $binDir 'codex-switcher.cmd')（简写：csw）"
 
 foreach ($relativeDir in @('bin', 'codex-switcher-package\bin')) {
     $targetDir = Join-Path $codexHome $relativeDir
     if (Test-Path -LiteralPath $targetDir -PathType Container) {
         Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $targetDir 'codex-switcher.cmd') -Force
+        Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $targetDir 'csw.cmd') -Force
         foreach ($stale in @('codex-switcher-main.ps1', 'codex-switcher.ps1')) {
             $staleTarget = Join-Path $targetDir $stale
             if (Test-Path -LiteralPath $staleTarget -PathType Leaf) {

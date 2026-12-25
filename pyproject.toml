@@ -12,6 +12,7 @@ dependencies = []
 
 [project.scripts]
 codex-switcher = "codex_switcher.cli:entrypoint"
+csw = "codex_switcher.cli:entrypoint"
 
 [project.urls]
 Homepage = "https://github.com/luoxihao/codex-switcher"

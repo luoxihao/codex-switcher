@@ -33,15 +33,18 @@ done
 echo "已安装核心模块：$lib_dir/codex_switcher"
 
 install -m 0755 "$package_dir/bin/codex-switcher" "$bin_dir/codex-switcher"
+ln -sf codex-switcher "$bin_dir/csw"
 
 if [ -d "$codex_home_dir/bin" ]; then
   install -m 0700 "$package_dir/bin/codex-switcher" "$codex_home_dir/bin/codex-switcher"
+  ln -sf codex-switcher "$codex_home_dir/bin/csw"
   echo "已同步 Codex 内部命令：$codex_home_dir/bin/codex-switcher"
 fi
 
 if [ -d "$codex_home_dir/codex-switcher-package/bin" ]; then
   install -m 0755 "$package_dir/bin/codex-switcher" \
     "$codex_home_dir/codex-switcher-package/bin/codex-switcher"
+  ln -sf codex-switcher "$codex_home_dir/codex-switcher-package/bin/csw"
   echo "已同步 Codex package 命令：$codex_home_dir/codex-switcher-package/bin/codex-switcher"
 fi
 
@@ -125,7 +128,8 @@ if [ "${CODEX_SWITCHER_NO_COMPLETION:-0}" != "1" ]; then
   if command -v fish >/dev/null 2>&1 || [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/fish" ]; then
     mkdir -p "$fish_dir"
     install -m 0644 "$package_dir/completions/codex-switcher.fish" "$fish_dir/codex-switcher.fish"
-    echo "已安装 fish 补全：$fish_dir/codex-switcher.fish"
+    install -m 0644 "$package_dir/completions/codex-switcher.fish" "$fish_dir/csw.fish"
+    echo "已安装 fish 补全：$fish_dir/codex-switcher.fish（含 csw）"
   fi
 fi
 
@@ -155,6 +159,6 @@ if [ "${CODEX_SWITCHER_MENU_COMPLETE:-0}" = "1" ]; then
   esac
 fi
 
-echo "codex-switcher 安装完成：$bin_dir/codex-switcher"
+echo "codex-switcher 安装完成：$bin_dir/codex-switcher（简写命令：$bin_dir/csw）"
 echo "新开一个 bash/zsh 终端，或执行：export PATH=\"$HOME/.local/bin:\$PATH\""
-echo "查看帮助：codex-switcher --help"
+echo "查看帮助：csw --help（或 codex-switcher --help）"

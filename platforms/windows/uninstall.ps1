@@ -30,13 +30,16 @@ $targets = @(
     (Join-Path $binDir 'codex-switcher-main.ps1'),
     (Join-Path $binDir 'codex-switcher.ps1'),
     (Join-Path $binDir 'codex-switcher.cmd'),
+    (Join-Path $binDir 'csw.cmd'),
     (Join-Path $completionDir 'codex-switcher-completion.ps1'),
     (Join-Path $codexHome 'bin\codex-switcher-main.ps1'),
     (Join-Path $codexHome 'bin\codex-switcher.ps1'),
     (Join-Path $codexHome 'bin\codex-switcher.cmd'),
+    (Join-Path $codexHome 'bin\csw.cmd'),
     (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher-main.ps1'),
     (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher.ps1'),
-    (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher.cmd')
+    (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher.cmd'),
+    (Join-Path $codexHome 'codex-switcher-package\bin\csw.cmd')
 )
 foreach ($target in $targets) {
     if (Test-Path -LiteralPath $target -PathType Leaf) {
