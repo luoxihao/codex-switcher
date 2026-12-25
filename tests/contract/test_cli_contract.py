@@ -40,11 +40,13 @@ class MockRelayHandler(BaseHTTPRequestHandler):
     }
     fail_model = "bad-model"
     chat_only_model = "chat-only-model"
+    last_headers = {}
 
     def log_message(self, format, *args):  # noqa: A002
         return
 
     def do_GET(self):  # noqa: N802
+        self.__class__.last_headers = {k.lower(): v for k, v in self.headers.items()}
         if self.path.endswith("/models"):
             auth = self.headers.get("Authorization", "")
             if not auth.startswith("Bearer sk-"):
@@ -55,6 +57,7 @@ class MockRelayHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):  # noqa: N802
+        self.__class__.last_headers = {k.lower(): v for k, v in self.headers.items()}
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length else b"{}"
         try:
@@ -702,6 +705,125 @@ class CliContractTests(unittest.TestCase):
         with sqlite3.connect(str(db)) as conn:
             row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row[0], "OpenAI")
+
+    def test_v43_headers_doctor_fix_daemon_and_import(self):
+        import sqlite3
+
+        # 1) Custom http_headers pass-through for sync-models and test
+        hdr_profile = self.codex_home / "hdr.config.toml"
+        hdr_profile.write_text(
+            'model_provider = "hdr"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "hdr-models.json"\n\n'
+            "[model_providers.hdr]\n"
+            'name = "hdr"\n'
+            f'base_url = "{self.base_url}"\n'
+            'wire_api = "responses"\n'
+            "requires_openai_auth = false\n"
+            'experimental_bearer_token = "sk-0123456789abcdef"\n'
+            'http_headers = { "X-Relay-Token" = "tok-sync-test" }\n',
+            encoding="utf-8",
+        )
+        r_sync = self.run_cli("sync-models", "hdr")
+        self.assertEqual(r_sync.returncode, 0, r_sync.stderr + r_sync.stdout)
+        self.assertEqual(MockRelayHandler.last_headers.get("x-relay-token"), "tok-sync-test")
+
+        MockRelayHandler.last_headers = {}
+        r_probe = self.run_cli("test", "hdr")
+        self.assertEqual(r_probe.returncode, 0, r_probe.stderr + r_probe.stdout)
+        self.assertEqual(MockRelayHandler.last_headers.get("x-relay-token"), "tok-sync-test")
+
+        # 2) doctor --fix removes deprecated keys with .bak
+        dep_profile = self.codex_home / "dep.config.toml"
+        dep_profile.write_text(
+            'model_provider = "dep"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "dep-models.json"\n'
+            "disable_response_storage = true\n"
+            'network_access = "enabled"\n\n'
+            "[model_providers.dep]\n"
+            f'base_url = "{self.base_url}"\n'
+            "requires_openai_auth = false\n"
+            'experimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        (self.codex_home / "dep-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test"}]}), encoding="utf-8"
+        )
+        r_dfix = self.run_cli("doctor", "dep", "--fix", "--json")
+        self.assertEqual(r_dfix.returncode, 0, r_dfix.stderr + r_dfix.stdout)
+        self.assertTrue(json.loads(r_dfix.stdout)["profiles"][0]["fixed"])
+        self.assertTrue((self.codex_home / "dep.config.toml.bak").is_file())
+        self.assertNotIn("disable_response_storage", dep_profile.read_text(encoding="utf-8"))
+
+        # 3) daemon status / stop on stale PID
+        ddir = self.codex_home / "profiles" / "dep" / "app-server-daemon"
+        ddir.mkdir(parents=True)
+        pid_file = ddir / "daemon.pid"
+        pid_file.write_text(json.dumps({"pid": 999999}), encoding="utf-8")
+        r_ds = self.run_cli("daemon", "status", "dep", "--json")
+        self.assertEqual(r_ds.returncode, 0, r_ds.stderr)
+        self.assertEqual(json.loads(r_ds.stdout)["profiles"][0]["stale_pids"], [999999])
+        r_dst = self.run_cli("daemon", "stop", "dep", "--json")
+        self.assertEqual(r_dst.returncode, 0, r_dst.stderr)
+        self.assertFalse(pid_file.exists())
+
+        # 4) import cc-switch dry-run & --apply
+        cc_db = self.tmp / "cc-switch.db"
+        with sqlite3.connect(str(cc_db)) as conn:
+            conn.execute(
+                "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, category TEXT, settings_config TEXT, sort_index INT, created_at INT)"
+            )
+            conn.execute(
+                "INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "c1",
+                    "codex",
+                    "NewRelay",
+                    "custom",
+                    json.dumps(
+                        {
+                            "auth": {"OPENAI_API_KEY": "sk-cc-super-secret-0001"},
+                            "config": f'model = "gpt-test"\n[model_providers.newrelay]\nbase_url = "{self.base_url}"\n',
+                        }
+                    ),
+                    0,
+                    1,
+                ),
+            )
+            conn.commit()
+        r_imp_dry = self.run_cli("import", "cc-switch", "--db", str(cc_db), "--json")
+        self.assertEqual(r_imp_dry.returncode, 0, r_imp_dry.stderr + r_imp_dry.stdout)
+        self.assertNotIn("sk-cc-super-secret-0001", r_imp_dry.stdout)
+        self.assertFalse((self.codex_home / "newrelay.config.toml").exists())
+
+        r_imp_app = self.run_cli("import", "cc-switch", "--db", str(cc_db), "--apply", "--json")
+        self.assertEqual(r_imp_app.returncode, 0, r_imp_app.stderr + r_imp_app.stdout)
+        self.assertEqual(json.loads(r_imp_app.stdout)["imported"], ["newrelay"])
+        self.assertTrue((self.codex_home / "newrelay.config.toml").is_file())
+
+        # 5) bilingual help & completions for v4.3 commands
+        for args, needle in [
+            (("daemon", "--help"), "status"),
+            (("import", "--help"), "cc-switch"),
+            (("import", "cc-switch", "--help"), "--apply"),
+            (("doctor", "--help"), "--fix"),
+        ]:
+            rh = self.run_cli(*args)
+            self.assertEqual(rh.returncode, 0, f"{args}: {rh.stderr}")
+            self.assertIn("用法 / Usage", rh.stdout)
+            self.assertIn(needle, rh.stdout)
+
+        for cargs, expected in [
+            ((), "daemon"),
+            ((), "import"),
+            (("doctor", "--f"), "--fix"),
+            (("daemon", "s"), "status"),
+            (("import", "c"), "cc-switch"),
+        ]:
+            rc = self.run_cli("__complete", *cargs)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn(expected, rc.stdout)
 
 
 if __name__ == "__main__":

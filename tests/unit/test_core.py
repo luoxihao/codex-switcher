@@ -338,11 +338,239 @@ class CoreLogicTests(unittest.TestCase):
             self.assertIsNotNone(text, f"missing help for {topic}")
             self.assertIn("用法 / Usage", text)
             self.assertIn("说明 / Description", text)
-        for nested in (["sessions", "organize"], ["sessions", "copy"], ["sessions", "move"], ["sessions", "rename"], ["sessions", "remove"], ["sessions", "rm"]):
+        for nested in (
+            ["sessions", "organize"],
+            ["sessions", "copy"],
+            ["sessions", "move"],
+            ["sessions", "rename"],
+            ["sessions", "remove"],
+            ["sessions", "rm"],
+            ["import", "cc-switch"],
+        ):
             self.assertIsNotNone(get_help_text(nested), f"missing help for {nested}")
         self.assertEqual(get_help_text(["rm"]), get_help_text(["delete"]))
         self.assertEqual(get_help_text(["default"]), get_help_text(["official"]))
         self.assertIsNone(get_help_text(["nonexistent-command"]))
+
+
+class V43FeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cs-unit-v43-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_get_provider_headers_and_remove_top_level_keys(self):
+        from codex_switcher.toml_edit import get_provider_headers, remove_top_level_keys
+
+        p = self.tmp / "hdr.config.toml"
+        p.write_text(
+            'model_provider = "myrelay"\n'
+            'model = "gpt-test"\n'
+            "disable_response_storage = true\n"
+            'network_access = "enabled"\n'
+            "windows_wsl_setup_acknowledged = true\n\n"
+            "[model_providers.myrelay]\n"
+            'base_url = "https://example.com/v1"\n'
+            'http_headers = { "X-Custom" = "abc-123", "x-opencode-session" = "ses-1" }\n',
+            encoding="utf-8",
+        )
+        headers = get_provider_headers(p)
+        self.assertEqual(headers, {"X-Custom": "abc-123", "x-opencode-session": "ses-1"})
+
+        removed = remove_top_level_keys(
+            p, ("disable_response_storage", "network_access", "windows_wsl_setup_acknowledged")
+        )
+        self.assertEqual(
+            removed, ["disable_response_storage", "network_access", "windows_wsl_setup_acknowledged"]
+        )
+        text = p.read_text(encoding="utf-8")
+        self.assertNotIn("disable_response_storage", text)
+        self.assertNotIn("network_access", text)
+        self.assertNotIn("windows_wsl_setup_acknowledged", text)
+        self.assertIn('model = "gpt-test"', text)
+        self.assertIn("http_headers", text)
+
+    def test_sessions_store_mtime_cache_hit_and_invalidation(self):
+        import os
+        from unittest import mock
+        from codex_switcher import sessions_store
+
+        sdir = self.tmp / "sessions" / "2026" / "12" / "25"
+        sdir.mkdir(parents=True)
+        sid = "019fabc1-1111-2222-3333-444455556666"
+        sf = sdir / f"rollout-2026-12-25-{sid}.jsonl"
+        sf.write_text(
+            json.dumps(
+                {
+                    "type": "session_meta",
+                    "payload": {"session_id": sid, "model_provider": "openai", "timestamp": "2026-12-25T00:00:00Z"},
+                }
+            )
+            + "\n"
+            + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "initial topic"}})
+            + "\n",
+            encoding="utf-8",
+        )
+        # First scan writes cache
+        rows1 = sessions_store.scan_sessions(self.tmp)
+        self.assertEqual(rows1[0]["topic"], "initial topic")
+        cache_file = self.tmp / "cache" / "codex-switcher-sessions.json"
+        self.assertTrue(cache_file.is_file())
+
+        # Second scan hits cache without calling _parse_session_file
+        with mock.patch.object(sessions_store, "_parse_session_file", wraps=sessions_store._parse_session_file) as spy:
+            rows2 = sessions_store.scan_sessions(self.tmp)
+            self.assertEqual(spy.call_count, 0)
+            self.assertEqual(rows2[0]["topic"], "initial topic")
+
+        # Updating .name sidecar invalidates cache even when .jsonl is unchanged
+        nf = sf.with_name(sf.name + ".name")
+        nf.write_text("renamed topic\n", encoding="utf-8")
+        st = nf.stat()
+        os.utime(str(nf), ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+        rows3 = sessions_store.scan_sessions(self.tmp)
+        self.assertEqual(rows3[0]["topic"], "renamed topic")
+
+    def test_doctor_fix_and_legacy_vscode_hint(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from codex_switcher.doctor import run_doctor
+
+        (self.tmp / "auth.json").write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+        (self.tmp / "codex-switcher-vscode").mkdir()
+        p_file = self.tmp / "leg.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "leg-models.json"\n'
+            "disable_response_storage = true\n\n"
+            "[model_providers.OpenAI]\n"
+            'base_url = "https://example.com/v1"\n'
+            "requires_openai_auth = true\n"
+            'experimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        (self.tmp / "leg-models.json").write_text(
+            json.dumps({"models": [{"slug": "gpt-test"}]}), encoding="utf-8"
+        )
+        p_home = self.tmp / "profiles" / "leg"
+        p_home.mkdir(parents=True)
+        stale_link = p_home / "auth.json"
+        if os.name != "nt":
+            os.symlink(str(self.tmp / "auth.json"), str(stale_link))
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_doctor(only="leg", as_json=True, fix=True, codex_home=self.tmp)
+        data = json.loads(buf.getvalue())
+        self.assertIn(rc, (0, 1))  # 1 only if codex CLI isn't installed in test env
+        self.assertTrue(any("codex-switcher-vscode" in h for h in data["global_hints"]))
+        self.assertTrue((self.tmp / "codex-switcher-vscode").is_dir())
+        self.assertTrue((self.tmp / "leg.config.toml.bak").is_file())
+        fixed_text = p_file.read_text(encoding="utf-8")
+        self.assertNotIn("disable_response_storage", fixed_text)
+        self.assertIn("requires_openai_auth = false", fixed_text)
+        if os.name != "nt":
+            self.assertFalse(stale_link.exists())
+            self.assertFalse(stale_link.is_symlink())
+
+    def test_daemon_status_and_stop_cleans_dead_pid(self):
+        import io
+        from contextlib import redirect_stdout
+        from codex_switcher.daemon import run_daemon_command
+
+        create_profile("dprof", self.tmp)
+        ddir = self.tmp / "profiles" / "dprof" / "app-server-daemon"
+        ddir.mkdir(parents=True)
+        pid_file = ddir / "daemon.pid"
+        pid_file.write_text(json.dumps({"pid": 999999}), encoding="utf-8")
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_daemon_command(["status", "dprof", "--json"], codex_home=self.tmp)
+        self.assertEqual(rc, 0)
+        st = json.loads(buf.getvalue())
+        self.assertEqual(st["profiles"][0]["stale_pids"], [999999])
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = run_daemon_command(["stop", "dprof", "--json"], codex_home=self.tmp)
+        self.assertEqual(rc2, 0)
+        res = json.loads(buf2.getvalue())
+        self.assertEqual(res["results"][0]["cleaned_pid_files"], 1)
+        self.assertFalse(pid_file.exists())
+
+    def test_cc_switch_import_read_only_and_sanitizes_names(self):
+        import io
+        import sqlite3
+        from contextlib import redirect_stdout
+        from codex_switcher.cc_switch_import import run_import_cc_switch, sanitize_profile_name
+
+        self.assertEqual(sanitize_profile_name("乐歌 AI 网关", "https://llm.loctek.com/v1"), "ai")
+        self.assertEqual(sanitize_profile_name("纯中文", "https://llm.loctek.com/v1"), "llm")
+
+        db = self.tmp / "cc-switch.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute(
+                "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, category TEXT, settings_config TEXT, sort_index INT, created_at INT)"
+            )
+            entries = [
+                ("default", "codex", "OpenAI Official", "official", json.dumps({}), 0, 1),
+                (
+                    "p1",
+                    "codex",
+                    "中文网关",
+                    "custom",
+                    json.dumps(
+                        {
+                            "auth": {"OPENAI_API_KEY": "sk-imported-secret-9999"},
+                            "config": 'model = "gpt-test"\n[model_providers.gw]\nbase_url = "https://gw.example.com/v1"\n',
+                        }
+                    ),
+                    1,
+                    2,
+                ),
+                (
+                    "p2",
+                    "codex",
+                    "MissingKey",
+                    "custom",
+                    json.dumps(
+                        {
+                            "auth": {"OPENAI_API_KEY": ""},
+                            "config": 'model = "gpt-test"\n[model_providers.mk]\nbase_url = "https://mk.example.com/v1"\n',
+                        }
+                    ),
+                    2,
+                    3,
+                ),
+            ]
+            conn.executemany("INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)", entries)
+            conn.commit()
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = run_import_cc_switch(["--db", str(db), "--json"], codex_home=self.tmp)
+        self.assertEqual(rc, 0)
+        raw_out = buf.getvalue()
+        self.assertNotIn("sk-imported-secret-9999", raw_out)
+        data = json.loads(raw_out)
+        self.assertFalse(data["applied"])
+        self.assertEqual(len(data["candidates"]), 2)
+        self.assertEqual(data["candidates"][0]["profile_name"], "gw")
+        self.assertEqual(data["candidates"][1]["skip_reason"], "missing_base_url_or_key")
+        self.assertFalse((self.tmp / "gw.config.toml").exists())
+
+        buf2 = io.StringIO()
+        with redirect_stdout(buf2):
+            rc2 = run_import_cc_switch(["--db", str(db), "--apply", "--json"], codex_home=self.tmp)
+        self.assertEqual(rc2, 0)
+        data2 = json.loads(buf2.getvalue())
+        self.assertEqual(data2["imported"], ["gw"])
+        self.assertTrue((self.tmp / "gw.config.toml").is_file())
+        self.assertIn("requires_openai_auth = false", (self.tmp / "gw.config.toml").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
