@@ -2,11 +2,12 @@
 
 from typing import Dict, List, Optional, Tuple
 
-MAIN_HELP = """codex-switcher — Codex CLI / VS Code 多供应商切换工具 / Multi-provider switcher for Codex CLI & VS Code
+MAIN_HELP = """codex-switcher (简写 / alias: csw) — Codex CLI / VS Code 多供应商切换工具 / Multi-provider switcher for Codex CLI & VS Code
 
 用法 / Usage:
   codex-switcher [command] [options]
-  codex-switcher <profile> [--shared] [Codex args...]
+  csw [command] [options]
+  csw <profile> [--shared] [Codex args...]
 
 启动 / Launch:
   (无参数 / no args)    交互选择 official/profile（回车继续上次）/ Interactive picker (Enter=last)
@@ -31,6 +32,7 @@ Profile 管理 / Profile Management:
 
 会话管理 / Session Management:
   sessions              列出或搜索跨 profile 会话 / List or search sessions across profiles
+  sessions show         预览会话元数据与前后对话内容 / Preview session metadata & messages
   sessions resume       按 ID 前缀或 --last 自动恢复会话 / Resume session across profiles
   sessions organize     预览/执行旧会话归位与去重 / Preview or apply migration & dedup
   sessions copy         复制会话到目标 profile / Copy session to another profile
@@ -287,13 +289,14 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher import cc-switch --probe --apply""",
     "sessions": """用法 / Usage:
   codex-switcher sessions [--profile <name>] [--search <keyword>] [--json]
-  codex-switcher sessions <resume|organize|copy|move|rename|remove> ...
+  codex-switcher sessions <show|resume|organize|copy|move|rename|remove> ...
 
 说明 / Description:
-  跨官方与全部独立 profile 目录查看、搜索、恢复、归位、去重、迁移、重命名与删除会话。
-  List, search, resume, organize, dedup, transfer, rename, and remove sessions across profiles.
+  跨官方与全部独立 profile 目录查看、搜索、预览、恢复、归位、去重、迁移、重命名与删除会话。
+  List, search, preview, resume, organize, dedup, transfer, rename, and remove sessions.
 
 子命令 / Subcommands:
+  show <id> [--limit N]         预览会话元数据与对话内容 / Preview conversation messages
   resume <id|--last>            按短前缀或 --last 自动切 profile 恢复 / Resume across profiles
   organize [--apply] [--json]   预览/执行旧会话归位与重复清理 / Migrate & dedup sessions
   copy <id> <target-profile>    复制会话到另一 profile / Copy session to another profile
@@ -307,11 +310,26 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   --json                   输出机器可读 JSON / Output machine-readable JSON
 
 示例 / Examples:
-  codex-switcher sessions
-  codex-switcher sessions resume 01a2a080
-  codex-switcher sessions resume --last
-  codex-switcher sessions --search 网关 --json
-  codex-switcher help sessions resume""",
+  csw sessions
+  csw sessions show 01a2a080
+  csw sessions resume 01a2a080
+  csw sessions resume --last
+  csw help sessions show""",
+    "sessions show": """用法 / Usage:
+  codex-switcher sessions show <id-or-prefix> [--profile <name>] [--limit <N>] [--json]
+
+说明 / Description:
+  查看指定会话的元信息及前后对话预览（默认最多展示 6 条，跳过系统上下文包装），一眼看清之前聊了什么。
+  Shows session metadata and a preview of user/assistant messages (default: up to 6 turns).
+
+选项 / Options:
+  --limit, -n <N>       最多展示的消息条数（默认 6）/ Max messages to preview (default: 6)
+  --profile, -p <name>  同 ID 多副本时显式消歧 / Disambiguate duplicate session IDs
+  --json                输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  csw sessions show 01a2a080
+  csw sessions show 01a2a156 -p opencode --limit 10""",
     "sessions resume": """用法 / Usage:
   codex-switcher sessions resume <id-or-prefix> [--profile <name>] [Codex args...]
   codex-switcher sessions resume --last [--profile <name>] [Codex args...]

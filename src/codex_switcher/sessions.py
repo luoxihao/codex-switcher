@@ -13,6 +13,7 @@ from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
 from .sessions_store import (
+    extract_session_messages,
     filter_sessions,
     find_session,
     find_sessions,
@@ -25,6 +26,7 @@ from .sessions_store import (
 from .toml_edit import get_toml_string
 
 __all__ = [
+    "extract_session_messages",
     "filter_sessions",
     "find_session",
     "find_sessions",
@@ -41,6 +43,7 @@ __all__ = [
     "scan_sessions",
     "session_completions",
     "session_roots",
+    "show_session",
     "transfer_session",
 ]
 
@@ -324,6 +327,81 @@ def _normalize_profile_filter(profile_filter: Optional[str]) -> Optional[str]:
     if not profile_filter:
         return None
     return "official" if is_official_alias(profile_filter) else profile_filter
+
+
+def _shorten_message(text: str, max_chars: int = 220) -> str:
+    clean = " ".join((text or "").split())
+    if len(clean) > max_chars:
+        return clean[: max_chars - 3] + "..."
+    return clean
+
+
+def show_session(
+    query: str,
+    profile_filter: Optional[str] = None,
+    limit: int = 6,
+    as_json: bool = False,
+    codex_home: Optional[Path] = None,
+) -> None:
+    """Display session metadata and a preview of its conversation turns."""
+    if not query:
+        raise SwitcherError("请指定会话 ID（支持短前缀），例如：csw sessions show 01a2a080")
+    if limit <= 0:
+        raise SwitcherError("--limit 必须为正整数。")
+    home = codex_home or get_codex_home()
+    row = resolve_session(home, query, profile_filter=_normalize_profile_filter(profile_filter))
+    path = Path(row["path"])
+    messages = extract_session_messages(path)
+    total = len(messages)
+
+    if total <= limit:
+        shown = list(messages)
+        omitted = 0
+        head_count = total
+    else:
+        head_count = max(1, limit // 2)
+        tail_count = limit - head_count
+        shown = messages[:head_count] + (messages[-tail_count:] if tail_count > 0 else [])
+        omitted = total - len(shown)
+
+    if as_json:
+        payload = {
+            "profile": row["profile"],
+            "session_id": row["sid"],
+            "provider": row["provider"],
+            "timestamp": row["ts"],
+            "cwd": row["cwd"],
+            "size_bytes": row["size"],
+            "topic": row["topic"],
+            "path": str(path),
+            "total_messages": total,
+            "omitted_messages": omitted,
+            "messages": shown,
+        }
+        safe_write_stdout(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        return
+
+    lines = [
+        f"会话：{row['sid']}",
+        f"  Profile ：{row['profile']}",
+        f"  Provider：{row['provider'] or '未知'}",
+        f"  时间    ：{_local_time(row['ts'])}",
+        f"  大小    ：{row['size'] // 1024}KB",
+        f"  目录    ：{row['cwd'] or '未知'}",
+        f"  主题    ：{row['topic'] or '（无主题）'}",
+        f"  消息数  ：{total} 条（当前展示 {len(shown)} 条）",
+    ]
+    if not shown:
+        lines.append("\n（该会话暂无可预览的用户或助手消息）")
+    else:
+        lines.append("\n对话预览：")
+        for idx, msg in enumerate(shown):
+            if omitted > 0 and idx == head_count:
+                lines.append(f"  ... 中间省略 {omitted} 条消息（可加 --limit 20 查看更多）...")
+            tag = "[用户]" if msg["role"] == "user" else "[助手]"
+            lines.append(f"  {tag} {_shorten_message(msg['text'])}")
+    lines.append(f"\n恢复命令：csw sessions resume {str(row['sid'])[:8]}")
+    safe_write_stdout("\n".join(lines) + "\n")
 
 
 def resume_session(

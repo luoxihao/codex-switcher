@@ -9,7 +9,93 @@ from .errors import SwitcherError, write_text_atomic
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _FOLDER_DATE_RE = re.compile(r"[\\/]sessions[\\/](\d{4})[\\/](\d{2})[\\/](\d{2})[\\/]")
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
+
+_SYSTEM_USER_PREFIXES = (
+    "<environment_context>",
+    "<instructions>",
+    "<agents.md",
+    "# agents.md",
+    "<permissions",
+    "<skills_instructions>",
+    "<turn_aborted>",
+    "<user_instructions>",
+    "<collaboration_mode>",
+    "<multi_agent_",
+)
+
+
+def _is_system_wrapper(text: str) -> bool:
+    head = (text or "").lstrip().lower()
+    return any(head.startswith(prefix) for prefix in _SYSTEM_USER_PREFIXES)
+
+
+def _extract_content_text(content: object) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts: List[str] = []
+    for item in content:
+        if isinstance(item, dict):
+            txt = item.get("text")
+            if isinstance(txt, str) and txt.strip():
+                parts.append(txt.strip())
+    return "\n".join(parts).strip()
+
+
+def _extract_message_from_record(record: object) -> Optional[Tuple[str, str]]:
+    """Extract `(role, text)` from a JSONL line (supports both legacy event_msg and response_item)."""
+    if not isinstance(record, dict):
+        return None
+    rec_type = record.get("type")
+    pl = record.get("payload")
+    if not isinstance(pl, dict):
+        return None
+    if rec_type == "event_msg":
+        ptype = pl.get("type")
+        msg = pl.get("message")
+        if ptype == "user_message" and isinstance(msg, str) and msg.strip():
+            txt = msg.strip()
+            if not _is_system_wrapper(txt):
+                return ("user", txt)
+        elif ptype == "agent_message" and isinstance(msg, str) and msg.strip():
+            return ("assistant", msg.strip())
+        return None
+    if rec_type == "response_item" and pl.get("type") == "message":
+        role = pl.get("role")
+        if role not in ("user", "assistant"):
+            return None
+        txt = _extract_content_text(pl.get("content"))
+        if not txt:
+            return None
+        if role == "user" and _is_system_wrapper(txt):
+            return None
+        return (role, txt)
+    return None
+
+
+def extract_session_messages(path: Path) -> List[Dict[str, str]]:
+    """Read real user and assistant turns from a Codex session JSONL file."""
+    messages: List[Dict[str, str]] = []
+    try:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                pair = _extract_message_from_record(d)
+                if pair is None:
+                    continue
+                role, text = pair
+                # Avoid consecutive duplicates if both event_msg and response_item record the same turn
+                if messages and messages[-1]["role"] == role and messages[-1]["text"] == text:
+                    continue
+                messages.append({"role": role, "text": text})
+    except OSError:
+        pass
+    return messages
 
 
 def session_roots(codex_home: Path) -> List[Tuple[str, Path]]:
@@ -53,11 +139,9 @@ def read_topic(path: Path) -> str:
                     d = json.loads(line)
                 except Exception:
                     continue
-                if isinstance(d, dict) and d.get("type") == "event_msg":
-                    pl = d.get("payload") or {}
-                    msg = pl.get("message") if isinstance(pl, dict) else None
-                    if isinstance(pl, dict) and pl.get("type") == "user_message" and isinstance(msg, str) and msg.strip():
-                        return msg.strip()
+                pair = _extract_message_from_record(d)
+                if pair is not None and pair[0] == "user":
+                    return pair[1]
     except OSError:
         pass
     return ""
@@ -115,11 +199,10 @@ def _parse_session_file(path: Path) -> Dict:
                         cwd = pl.get("cwd") or cwd
                         provider = pl.get("model_provider") or provider
                         ts = pl.get("timestamp") or ts
-                elif topic is None and d.get("type") == "event_msg":
-                    pl = d.get("payload") or {}
-                    if isinstance(pl, dict) and pl.get("type") == "user_message":
-                        raw_msg = str(pl.get("message") or "").strip()
-                        topic = raw_msg or None
+                elif topic is None:
+                    pair = _extract_message_from_record(d)
+                    if pair is not None and pair[0] == "user":
+                        topic = pair[1]
                 if sid and ts and topic is not None:
                     break
     except OSError:

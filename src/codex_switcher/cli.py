@@ -38,6 +38,7 @@ from .sessions import (
     rename_session,
     resume_session,
     scan_sessions,
+    show_session,
     transfer_session,
 )
 from .toml_edit import get_toml_string
@@ -209,6 +210,38 @@ def _cmd_sessions(args: List[str]) -> int:
     sub = args[0]
     if is_help_flag(sub):
         return _print_help(["sessions"])
+    if sub == "show":
+        if any(is_help_flag(a) for a in args[1:]):
+            return _print_help(["sessions", "show"])
+        prof_filter: Optional[str] = None
+        limit = 6
+        as_json = False
+        query = ""
+        idx = 1
+        while idx < len(args):
+            arg = args[idx]
+            if arg in ("--profile", "-p"):
+                if idx + 1 >= len(args) or not args[idx + 1]:
+                    raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
+                prof_filter = args[idx + 1]
+                idx += 2
+            elif arg in ("--limit", "-n"):
+                if idx + 1 >= len(args) or not args[idx + 1].isdigit():
+                    raise SwitcherError("请为 --limit 指定正整数，例如：--limit 10")
+                limit = int(args[idx + 1])
+                idx += 2
+            elif arg == "--json":
+                as_json = True
+                idx += 1
+            elif arg.startswith("-"):
+                raise SwitcherError(f"sessions show 不支持参数：{arg}（查看用法：csw sessions show --help）")
+            elif not query:
+                query = arg
+                idx += 1
+            else:
+                raise SwitcherError("sessions show 只能指定一个会话 ID 或前缀。")
+        show_session(query, profile_filter=prof_filter, limit=limit, as_json=as_json)
+        return 0
     if sub == "resume":
         sub_args = args[1:]
         if not sub_args or is_help_flag(sub_args[0]):
