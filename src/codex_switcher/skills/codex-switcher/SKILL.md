@@ -22,6 +22,8 @@ Use this skill to configure and operate `codex-switcher` (`csw`) — especially 
 
 ## Conversational Setup & Onboarding Flow
 
+Remember the role boundary: **the interactive agent talking with the user is the Main Agent (orchestrator)**; roles configured in `csw` are **isolated background/sandboxed worker sub-agents**. Note that `executor: "codex"` is only the underlying CLI driver (`codex exec`) used to call any configured `csw` profile (e.g. `opencode`, `deepseek`, `official`)—it does not replace the user's Main Agent.
+
 When the user asks to set up, design, or configure `csw` agents/workflows for a project, guide them through a short, project-aware conversation and build the roles and workflows right in that conversation:
 
 1. **Inspect the project & local state first (silently)**:
