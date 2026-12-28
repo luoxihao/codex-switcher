@@ -16,7 +16,8 @@
 - **v4.1.0**：`show`（Key 脱敏）、双协议 `test --fix`、`sessions --search` / `organize [--apply]` 与统一 `--json` 输出。
 - **v4.2.0 – v4.2.1**：中英文双语分组 `--help` 与子命令级帮助、自动 Release workflow；彻底修复 `OpenAI` 中转站官方认证劫持、`requires_openai_auth` 弹窗与 `state_5.sqlite` 迁移问题。
 - **v4.3.0**：`doctor --fix` 与废弃键清理、`daemon <status|stop>`、`import cc-switch`（只读 SQLite）、`http_headers` 透传、会话 mtime 缓存、`pyproject.toml`、`ruff` lint 与真实 Codex CLI 冒烟 CI。
-- **v4.4.0**：`sessions` 全套短前缀匹配 + `--profile` 消歧、`sessions resume <前缀|--last>`、交互菜单升级与 `last` / `-` 快捷启动、`import cc-switch` 保留 `http_headers`、Release 版本校验与 `.whl` / `SHA256SUMS.txt` 打包。
+- **v4.4.0**：`sessions` 全套短前缀匹配 + `--profile` 消歧、`sessions show` 对话预览、`sessions resume <前缀|--last>`、交互菜单升级与 `last` / `-`、跨平台简写命令 `csw`、Release 版本校验与 `.whl` / `SHA256SUMS.txt` 打包。
+- **v5.0.0**：默认切换为共享会话模式（`--isolated` 保留隔离）、共享 `config.toml` 托管同步、Codex `notify` + 退出兜底自动添加 `<profile> - <原名称>` 前缀、`sessions tag [--apply|--strip]` 与 `sessions merge [--apply]`。
 
 ## 后续候选方向
 

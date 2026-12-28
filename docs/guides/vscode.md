@@ -4,24 +4,24 @@
 
 ## VS Code 集成
 
-从 v3.5.0 起，`codex-switcher vscode <名称>` 与 CLI 共用同一个独立目录 `~/.codex/profiles/<名称>`，会自动链接模型目录（`<名称>-models.json`）以及 `skills/`、`rules/`、`AGENTS.md`、`plugins/` 等共享资产，实现同供应商 CLI ↔ VS Code 会话互通、不同供应商彻底隔离。
+从 **v5.0.0** 起，`csw vscode <名称>` 默认使用**共享模式**（`CODEX_HOME=~/.codex`），会自动把目标供应商激活到 `~/.codex/config.toml`（并保留所有第三方 provider 定义与 `notify` 自动打标回调），实现 CLI ↔ VS Code 及不同供应商之间互相可见全部会话，且左侧栏清晰显示 `<profile> - <会话名称>`。
 
 完全退出已有 VS Code 后运行：
 
 ```sh
-codex-switcher vscode my-api
-codex-switcher vscode official
+csw vscode my-api
+csw vscode official
 ```
 
-已有 VS Code 进程可能沿用旧环境，因此必须先退出再启动。
+已有 VS Code 进程可能沿用旧环境，因此必须先退出再启动（或在 VS Code 里 Reload Window）。
 
-## 独立窗口
+## 独立窗口（隔离模式）
 
 ```sh
-codex-switcher vscode my-api --isolated
+csw vscode my-api --isolated
 ```
 
-独立模式使用单独的 VS Code 用户数据目录，可能需要重新设置部分偏好。
+`--isolated` 使用独立 `CODEX_HOME`（`~/.codex/profiles/<名称>`）和单独的 VS Code 用户数据目录，与其他供应商彻底隔离。
 
 ## 会话恢复 / 分叉 / 归档
 
