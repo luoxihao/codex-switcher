@@ -22,6 +22,7 @@ for target in \
   "$codex_home_dir/codex-switcher-package/bin/codex-switcher" \
   "$codex_home_dir/codex-switcher-package/bin/csw" \
   "$codex_home_dir/deepseek-models.json" \
+  "$codex_home_dir/skills/codex-switcher/SKILL.md" \
   "$HOME/.local/share/codex-switcher/completions/codex-switcher.bash" \
   "$HOME/.local/share/codex-switcher/completions/_codex-switcher.zsh" \
   "$HOME/.local/share/codex-switcher/completions/codex-switcher.fish" \
@@ -33,6 +34,7 @@ for target in \
     echo "已删除：$target"
   fi
 done
+rmdir "$codex_home_dir/skills/codex-switcher" 2>/dev/null || true
 
 if [ -d "$lib_dir/codex_switcher" ]; then
   rm -rf "$lib_dir/codex_switcher"

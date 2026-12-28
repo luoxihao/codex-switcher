@@ -1,0 +1,138 @@
+---
+name: codex-switcher
+description: Configure and run codex-switcher (csw) multi-provider profiles, agent roles, workflows, and isolated Git tasks with test-repair-review loops. Use when the user asks to configure csw agents or workflows, bind provider profiles or fallbacks, run background or foreground isolated coding/testing/auditing tasks, inspect task status/logs/reports/stats/diffs, or apply reviewed task patches.
+---
+
+# codex-switcher (`csw`) Agent & Workflow Skill
+
+Use this skill to configure and operate `codex-switcher` (`csw`) — especially its `agent`, `workflow`, and `task` automation commands.
+
+## Prerequisites & Core Rules
+
+1. **Check local state first** before making changes:
+   ```sh
+   csw list --json
+   csw agent list --project
+   csw workflow list --project
+   ```
+2. **Clean Git repo required**: `csw task run` only runs inside a trusted Git repository that has at least one commit and a clean working tree (`git status --porcelain` empty). Each task runs in its own detached `git worktree` and never edits the user's main checkout directly.
+3. **Never embed secrets**: Never put API keys, bearer tokens, or credentials into `prompt`, `argv`, or task JSON configs. Codex roles inherit auth from existing `csw` profiles.
+4. **Never auto-apply without user confirmation**: After a task passes, always inspect and show the user `csw task report <id>` and `csw task diff <id>`, and ask for explicit approval before running `csw task apply <id>`.
+5. **Validate offline before spending tokens**: Always run `csw agent test <name>`, `csw workflow test <name> [--project]`, and `csw task run --workflow <name> --dry-run` before launching real model tasks.
+
+## Configuring Roles (`csw agent`)
+
+Configurations are stored locally under `~/.codex/csw-tasks/` (never inside the repo). Pass `--project` for project-scoped roles/workflows; project entries override global ones with the same name.
+
+Inspect project structure and test commands first, then configure roles non-interactively:
+
+```sh
+# 1. Implementation role (codex executor)
+csw agent add developer --project --config '{
+  "profile": "<profile-name>",
+  "model": "<optional-model>",
+  "read": ["src/*", "README.md"],
+  "write": ["src/*"],
+  "prompt": "Implement the requested change while keeping existing public interfaces intact.",
+  "timeout": 1800,
+  "max_retries": 1,
+  "fallback": "developer-backup",
+  "budget": 300000
+}'
+
+# 2. Optional quota/outage fallback role (MUST have identical read/write/create_only permissions)
+csw agent add developer-backup --project --config '{
+  "profile": "<backup-profile-name>",
+  "read": ["src/*", "README.md"],
+  "write": ["src/*"],
+  "prompt": "Implement the requested change while keeping existing public interfaces intact."
+}'
+
+# 3. Optional test-creation role (existing tests are protected; only create_only roles may add new test files)
+csw agent add test-writer --project --profile <profile-name> \
+  --read 'src/*' --read 'tests/*' --write 'tests/*' --create-only \
+  --prompt 'Add focused unit tests for the new behavior.'
+
+# 4. Local test/lint runner (shell executor; --argv MUST be last)
+csw agent add unit --project --argv pytest -q
+
+# 5. Read-only auditor role (read MUST cover all writable files)
+csw agent add auditor --project --config '{
+  "profile": "<review-profile-name>",
+  "read": ["*"],
+  "prompt": "Review the diff for correctness, regressions, edge cases, and security issues."
+}'
+```
+
+### Important Role Constraints
+- `read` / `write` must be relative `fnmatch` patterns from the repo root (`*` matches across `/`; no `..`, `\`, or absolute paths). Private files (`.env*`, keys, `.git`, `node_modules`), symlinks, and binaries are automatically excluded from model views.
+- `shell` roles run in the full candidate worktree, cannot declare `write` or `fallback`, and receive `CSW_PROJECT_ROOT` pointing to the source repo (useful for reusing ignored local dependencies like `node_modules` or `.venv`).
+- `fallback` triggers on `quota` (immediately skipping retries) and transient service errors (`429`, `503`, `502`, `504`, `rate limit`, `overloaded`, `unavailable`, `timeout`). It requires identical `read`, `write`, and `create_only` permissions as the primary role.
+- `budget` enforces a per-task Token ceiling for that role; add `input_rate` / `output_rate` (per 1M tokens) to estimate cost in `csw task report` and `csw task stats`.
+
+## Composing Workflows (`csw workflow`)
+
+In workflows with `repair`, **all writing steps must come before check/review steps**. Review steps must use `{"agent": "<role>", "review": true}` and a read-only role.
+
+```sh
+csw workflow add dev --project --config '{
+  "steps": [
+    "developer",
+    "unit",
+    {"agent": "auditor", "review": true}
+  ],
+  "repair": "developer",
+  "max_retries": 3
+}'
+
+csw workflow test dev --project
+```
+
+For pure local verification without models:
+```sh
+csw workflow add verify --project --steps lint unit
+```
+
+## Running, Monitoring, and Accepting Tasks (`csw task`)
+
+```sh
+# Dry-run to inspect the frozen plan and permissions
+csw task run --workflow dev --dry-run
+
+# Foreground run (returns JSON summary; exit code 0 when status == "passed")
+csw task run --workflow dev 'Task goal and acceptance criteria'
+
+# Background run (returns 12-char task ID immediately)
+csw task run --workflow dev --background 'Task goal and acceptance criteria'
+
+# One-off profile override for a single run (does not mutate saved config)
+csw task run --workflow dev --bind developer=official 'Task goal'
+
+# One-off read-only analysis without defining an agent
+csw task run --profile <profile-name> --read 'src/*.py' 'Summarize module responsibilities'
+```
+
+### Monitoring, Recovery & Acceptance
+```sh
+csw task list                               # List all tasks and statuses
+csw task status <id>                        # Current status, active role, latest summary
+csw task report <id>                        # Per-step timing, usage, cost, modified files
+csw task logs <id>                          # Redacted logs of completed steps
+csw task stats --group role --project       # Usage stats (role|profile|model|project|day|month)
+
+csw task cancel <id>                        # Stop a running/queued task (alias: stop)
+csw task resume <id> [--background]         # Resume interrupted/cancelled/failed/timeout/environment task
+csw task retry <id> [--background]          # Start a fresh task with the same frozen plan on clean HEAD
+
+csw task diff <id>                          # Inspect candidate Git patch
+csw task apply <id>                         # Apply passed patch to clean main checkout (ASK USER FIRST)
+csw task clean <id> --yes                   # Remove worktree while keeping report and logs
+```
+
+## Interpreting Statuses & Troubleshooting
+- `passed`: All steps and reviews succeeded. Show `report` + `diff` to the user before `apply`.
+- `failed` / `changes` / `block`: Check `csw task report <id>` and `csw task logs <id>`. Same failure twice in a row stops the repair loop early.
+- `environment`: Local `shell` test failed due to missing dependency/tool (`MODULE_NOT_FOUND`, `ModuleNotFoundError`, `command not found`, disk full). Do not retry with model edits; fix the environment or dependency step first, then `resume`.
+- `blocked`: Policy/guard violation (unauthorized write, test overwrite, budget exceeded, dirty/tampered worktree, or modified Profile file). Read `error` in `csw task status <id>` and resolve the root cause.
+- `invalid_response`: Codex returned empty output or a review role failed to return valid `{"verdict":"pass"|"changes"|"block","summary":"..."}` JSON.
+- Note: `csw task` runs Codex with `--ephemeral` in isolated per-profile homes, so task runs do not appear in interactive Codex session sidebars; always inspect them via `csw task logs/report/diff`.

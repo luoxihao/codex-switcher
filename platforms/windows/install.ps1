@@ -62,6 +62,12 @@ New-Item -ItemType Directory -Force -Path $destPkg | Out-Null
 Get-ChildItem -LiteralPath $srcPkg -Filter '*.py' -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destPkg $_.Name) -Force
 }
+$skillSrc = Join-Path $srcPkg 'skills\codex-switcher\SKILL.md'
+if (Test-Path -LiteralPath $skillSrc -PathType Leaf) {
+    $destPkgSkillDir = Join-Path $destPkg 'skills\codex-switcher'
+    New-Item -ItemType Directory -Force -Path $destPkgSkillDir | Out-Null
+    Copy-Item -LiteralPath $skillSrc -Destination (Join-Path $destPkgSkillDir 'SKILL.md') -Force
+}
 Write-Output "已安装核心模块：$destPkg"
 
 Copy-Item -LiteralPath $sourceCmd -Destination (Join-Path $binDir 'codex-switcher.cmd') -Force
@@ -100,6 +106,14 @@ if (Test-Path -LiteralPath $sourceAsset -PathType Leaf) {
         Copy-Item -LiteralPath $sourceAsset -Destination $targetAsset -Force
         Write-Output "已安装 DeepSeek 模型来源目录：$targetAsset"
     }
+}
+
+if ($env:CODEX_SWITCHER_NO_SKILL -ne '1' -and (Test-Path -LiteralPath $skillSrc -PathType Leaf)) {
+    $targetSkillDir = Join-Path $codexHome 'skills\codex-switcher'
+    New-Item -ItemType Directory -Force -Path $targetSkillDir | Out-Null
+    $targetSkill = Join-Path $targetSkillDir 'SKILL.md'
+    Copy-Item -LiteralPath $skillSrc -Destination $targetSkill -Force
+    Write-Output "已安装配套 Skill：$targetSkill"
 }
 
 if ($env:CODEX_SWITCHER_NO_PATH -ne '1') {

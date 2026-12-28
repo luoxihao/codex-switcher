@@ -16,6 +16,12 @@ MAIN_HELP = """codex-switcher (简写 / alias: csw) — Codex CLI / VS Code 多�
   official              使用官方 OpenAI Codex（别名 / aliases: default, reset, restore）
   vscode <profile>      使用共享环境启动 VS Code（加 --isolated 隔离）/ Launch VS Code with profile
 
+自动化 / Automation:
+  agent                 配置角色和执行器 / Configure roles and executors
+  workflow              编排开发与测试步骤 / Define reusable workflows
+  task                  启动、监控和验收任务 / Run, monitor and review tasks
+  skill                 安装或查看配套 Agent Skill / Install or inspect bundled Agent Skill
+
 Profile 管理 / Profile Management:
   list [--json]         列出所有 profile / List configured profiles
   show <profile>        查看 profile 详情（Key 脱敏）/ Inspect profile (API key masked)
@@ -74,6 +80,10 @@ Profile 管理 / Profile Management:
   <profile> --help is passed through unchanged to Codex CLI."""
 
 SUBCOMMAND_HELP: Dict[str, str] = {
+    "agent": "说明 / Description\n管理角色 / Manage agent profiles and commands\n用法 / Usage\ncsw agent setup|add|edit|list|remove|test|path [name] [--project] [--config @file]",
+    "workflow": "说明 / Description\n组合步骤 / Chain roles and checks\n用法 / Usage\ncsw workflow add|edit|list|remove|test|path [name] [--steps role ...] [--repair role]",
+    "task": "说明 / Description\n运行隔离任务 / Run detached Git tasks\n用法 / Usage\ncsw task run --workflow NAME [--background] [prompt] / list|status|logs|report|stats|cancel|resume|retry|diff|apply|clean",
+    "skill": "说明 / Description\n安装或查看配套 Agent Skill / Install, inspect, or remove the bundled codex-switcher Agent Skill\n用法 / Usage\ncsw skill install|uninstall|path|show [--target codex|claude|agents|all] [--dir PATH]",
     "last": """用法 / Usage:
   codex-switcher last [Codex args...]
   codex-switcher - [Codex args...]
@@ -477,6 +487,7 @@ _ALIASES: Dict[str, str] = {
 HELP_TOPICS: Tuple[str, ...] = tuple(
     sorted(
         {
+            "agent", "workflow", "task", "skill",
             "last",
             "official",
             "vscode",

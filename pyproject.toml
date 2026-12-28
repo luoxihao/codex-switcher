@@ -21,6 +21,9 @@ Repository = "https://github.com/luoxihao/codex-switcher"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+codex_switcher = ["skills/codex-switcher/SKILL.md"]
+
 [tool.ruff]
 target-version = "py38"
 line-length = 120

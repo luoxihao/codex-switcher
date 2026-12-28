@@ -21,6 +21,8 @@ sh "$repo_root/install.sh"
 test -x "$bin_dir/codex-switcher"
 test -x "$bin_dir/csw"
 test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/__main__.py"
+test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/SKILL.md"
+test -f "$codex_home/skills/codex-switcher/SKILL.md"
 test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
 HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '5.0.1'
@@ -91,6 +93,7 @@ test ! -e "$bin_dir/codex-switcher"
 test ! -e "$bin_dir/csw" && test ! -L "$bin_dir/csw"
 test ! -e "$test_home/.local/share/codex-switcher/lib/codex_switcher"
 test ! -e "$codex_home/deepseek-models.json"
+test ! -e "$codex_home/skills/codex-switcher/SKILL.md"
 test ! -e "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"
 test -f "$codex_home/keepme.config.toml"
 if [ "${SHELL##*/}" = "bash" ]; then

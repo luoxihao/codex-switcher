@@ -41,21 +41,22 @@ jobs:
 
       - name: Run unit, contract, and Unix install tests
         run: |
-          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh
+          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh scripts/build-deb.sh
           sh platforms/unix/tests/run-tests.sh
 
-      - name: Package release archives, wheel, and checksums
+      - name: Package release archives, wheel, deb, and checksums
         run: |
           TAG="${GITHUB_REF_NAME}"
           PKG="codex-switcher-${TAG}"
           mkdir -p "dist/${PKG}"
-          cp -r README.md CHANGELOG.md pyproject.toml install.sh uninstall.sh install.ps1 uninstall.ps1 assets docs platforms src "dist/${PKG}/"
+          cp -r README.md CHANGELOG.md pyproject.toml install.sh uninstall.sh install.ps1 uninstall.ps1 assets docs platforms scripts src "dist/${PKG}/"
           rm -rf "dist/${PKG}/src/codex_switcher/__pycache__"
           (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}")
           (cd dist && zip -rq "${PKG}.zip" "${PKG}")
           rm -rf "dist/${PKG}"
           python3 -m build --wheel --outdir dist
-          (cd dist && sha256sum *.tar.gz *.zip *.whl > SHA256SUMS.txt)
+          sh scripts/build-deb.sh dist
+          (cd dist && sha256sum *.tar.gz *.zip *.whl *.deb > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
 
       - name: Extract release notes for tag
@@ -85,4 +86,5 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.whl
+            dist/*.deb
             dist/SHA256SUMS.txt
