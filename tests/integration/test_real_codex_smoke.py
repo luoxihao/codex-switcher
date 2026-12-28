@@ -158,6 +158,29 @@ class RealCodexSmokeTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    @unittest.skipUnless(os.environ.get("CSW_RUN_REAL_TASK_TEST") == "1", "opt-in real CLI task")
+    def test_task_profile_offline_end_to_end(self):
+        repo = self.tmp / "project"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "test"], cwd=repo, check=True)
+        (self.codex_home / "sample.config.toml").write_text(
+            'model_provider = "sample"\nmodel = "gpt-5.2"\n[model_providers.sample]\n'
+            f'name = "sample"\nbase_url = "{self.base_url}"\nwire_api = "responses"\n'
+            'experimental_bearer_token = "sk-local-example-123456"\n', encoding="utf-8")
+        env = dict(os.environ, HOME=str(self.fake_home), USERPROFILE=str(self.fake_home),
+                   CODEX_SWITCHER_CODEX_HOME=str(self.codex_home), CODEX_SWITCHER_CODEX_BIN=self.codex_bin,
+                   NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+        proc = subprocess.run(_default_cli_command() + ["task", "run", "--profile", "sample", "hi"],
+                              env=env, cwd=repo, capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        result = json.loads(proc.stdout)
+        self.assertEqual(result["last"], "OK")
+        self.assertTrue(any(req["auth"] == "Bearer sk-local-example-123456"
+                            for req in _MockResponsesHandler.recorded_requests))
+        self.assertFalse((self.codex_home / "config.toml").exists())
+
     def test_legacy_openai_profile_hits_local_mock_with_bearer_key(self):
         primary_auth = self.codex_home / "auth.json"
         primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
