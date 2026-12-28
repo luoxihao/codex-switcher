@@ -55,6 +55,7 @@ def _ensure_notify_line(text: str, notify_bin: str) -> str:
         if not in_section and _SECTION_HEADER_RE.match(line):
             if not inserted:
                 out.append(notify_line)
+                out.append("\n")
                 inserted = True
             in_section = True
         if not in_section and _TOP_NOTIFY_RE.match(line):

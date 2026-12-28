@@ -10,7 +10,7 @@ from urllib.parse import quote
 from .errors import SwitcherError, write_text_atomic
 from .paths import get_codex_home, get_profile_config_path
 from .probe import _probe_model_dual
-from .profiles import is_placeholder_key, list_profiles, reject_reserved_name
+from .profiles import is_placeholder_key, list_profiles, reject_reserved_name, resolve_profile_key
 from .toml_edit import get_toml_string, parse_toml, quote_toml_string
 
 
@@ -35,7 +35,7 @@ def _existing_fingerprints(codex_home: Path) -> Tuple[set, set]:
     for pname in names:
         pf = get_profile_config_path(codex_home, pname)
         bu = get_toml_string(pf, "base_url").rstrip("/").lower()
-        key = get_toml_string(pf, "experimental_bearer_token")
+        key = resolve_profile_key(pf)
         if bu and not is_placeholder_key(key):
             endpoints.add((bu, key))
     return names, endpoints
@@ -62,6 +62,7 @@ def read_cc_switch_candidates(db_path: Path, codex_home: Path) -> List[Dict[str,
         raise SwitcherError(f"读取 CC Switch 数据库失败：{exc}") from exc
 
     existing_names, existing_endpoints = _existing_fingerprints(codex_home)
+    batch_allocated: set = set()
     candidates: List[Dict[str, object]] = []
 
     for pid, raw_name, category, scfg_str in rows:
@@ -124,6 +125,16 @@ def read_cc_switch_candidates(db_path: Path, codex_home: Path) -> List[Dict[str,
             skip_reason = "already_exists_same_endpoint"
         elif profile_name in existing_names:
             skip_reason = "name_conflict"
+        else:
+            # Disambiguate collisions between multiple entries within the same import batch
+            if profile_name in batch_allocated:
+                base_slug = profile_name
+                suffix = 2
+                while f"{base_slug}-{suffix}" in existing_names or f"{base_slug}-{suffix}" in batch_allocated:
+                    suffix += 1
+                profile_name = f"{base_slug}-{suffix}"
+            batch_allocated.add(profile_name)
+            existing_endpoints.add((base_url.lower(), api_key))
 
         candidates.append(
             {

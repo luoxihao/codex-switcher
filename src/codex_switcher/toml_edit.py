@@ -38,8 +38,25 @@ def _strip_comment(raw: str) -> str:
     return raw.rstrip()
 
 
-def _split_inline_pairs(inner: str) -> List[str]:
-    """Split comma-separated entries inside `{ ... }`, respecting quotes and nesting."""
+_TOML_UNESCAPE_MAP = {
+    "\\": "\\",
+    '"': '"',
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_TOML_UNESCAPE_RE = re.compile(r'\\([\\"/bfnrt])')
+
+
+def _unescape_basic_string(inner: str) -> str:
+    return _TOML_UNESCAPE_RE.sub(lambda m: _TOML_UNESCAPE_MAP[m.group(1)], inner)
+
+
+def _split_top_level_csv(inner: str) -> List[str]:
+    """Split comma-separated items inside `{ ... }` or `[ ... ]`, respecting quotes and nesting."""
     parts: List[str] = []
     cur: List[str] = []
     in_quote: Optional[str] = None
@@ -62,10 +79,10 @@ def _split_inline_pairs(inner: str) -> List[str]:
         if ch in ('"', "'"):
             in_quote = ch
             cur.append(ch)
-        elif ch == "{":
+        elif ch in ("{", "["):
             depth += 1
             cur.append(ch)
-        elif ch == "}":
+        elif ch in ("}", "]"):
             depth = max(0, depth - 1)
             cur.append(ch)
         elif ch == "," and depth == 0:
@@ -86,7 +103,7 @@ def _parse_inline_table(val: str) -> Dict[str, Any]:
     if not inner:
         return {}
     result: Dict[str, Any] = {}
-    for entry in _split_inline_pairs(inner):
+    for entry in _split_top_level_csv(inner):
         mkv = _KEY_VAL_RE.match(entry)
         if not mkv:
             continue
@@ -107,18 +124,21 @@ def _parse_inline_table(val: str) -> Dict[str, Any]:
     return result
 
 
+def _parse_inline_array(val: str) -> List[Any]:
+    inner = val[1:-1].strip()
+    if not inner:
+        return []
+    return [_parse_scalar(item) for item in _split_top_level_csv(inner)]
+
+
 def _parse_scalar(raw: str) -> Any:
     val = _strip_comment(raw).strip()
     if len(val) >= 2 and val[0] == "{" and val[-1] == "}":
         return _parse_inline_table(val)
+    if len(val) >= 2 and val[0] == "[" and val[-1] == "]":
+        return _parse_inline_array(val)
     if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
-        inner = val[1:-1]
-        return (
-            inner.replace('\\"', '"')
-            .replace("\\\\", "\\")
-            .replace("\\n", "\n")
-            .replace("\\t", "\t")
-        )
+        return _unescape_basic_string(val[1:-1])
     if len(val) >= 2 and val[0] == "'" and val[-1] == "'":
         return val[1:-1]
     lower = val.lower()
@@ -274,7 +294,13 @@ def get_toml_string(path: Union[str, Path], key: str, section: Optional[str] = N
 
 
 def quote_toml_string(value: str) -> str:
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
     return f'"{escaped}"'
 
 

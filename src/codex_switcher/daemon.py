@@ -1,5 +1,6 @@
 """Cross-platform inspection and stopping of per-profile Codex app-server daemons."""
 
+import csv
 import json
 import os
 import signal
@@ -14,20 +15,29 @@ from .paths import get_codex_home, get_profile_home, is_windows
 _PID_FILES = ("daemon.pid", "daemon-updater.pid")
 
 
+def _windows_tasklist_has_pid(stdout: str, pid: int) -> bool:
+    """Parse `tasklist /FO CSV /NH` output and match PID column exactly."""
+    target = str(pid)
+    for row in csv.reader(stdout.splitlines()):
+        if len(row) >= 2 and row[1].strip() == target:
+            return True
+    return False
+
+
 def _is_pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if is_windows():
         try:
             res = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 check=False,
             )
-            return str(pid) in res.stdout
+            return _windows_tasklist_has_pid(res.stdout, pid)
         except Exception:
             return True
     try:
