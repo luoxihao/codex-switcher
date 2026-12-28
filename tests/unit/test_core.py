@@ -886,6 +886,95 @@ class V50FeatureTests(unittest.TestCase):
             row = conn.execute("SELECT model_provider, name FROM threads WHERE id = ?", (sid_dup,)).fetchone()
         self.assertEqual(row, ("opencode", "opencode - 旧标题"))
 
+    def test_v501_audit_fixes_regression(self):
+        import io
+        import os
+        import sqlite3
+        from contextlib import redirect_stdout
+        from codex_switcher.profiles import delete_profile, list_profiles_json
+        from codex_switcher.sessions import merge_sessions
+        from codex_switcher.sessions_store import resolve_session
+        from codex_switcher.shared_config import set_shared_active_profile, sync_shared_config
+        from codex_switcher.toml_edit import load_toml
+
+        # 1) Same-profile shared vs isolated duplicate disambiguation via --shared / --isolated
+        create_profile("opencode", self.tmp)
+        sid_same = "01a2f001-1111-2222-3333-444455556666"
+        for root_base, pad in ((self.tmp, "short"), (self.tmp / "profiles" / "opencode", "longer " + "x" * 100)):
+            d = root_base / "sessions" / "2026" / "12" / "28"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"rollout-2026-12-28-{sid_same}.jsonl").write_text(
+                json.dumps({"type": "session_meta", "payload": {"id": sid_same, "model_provider": "opencode", "timestamp": "2026-12-28T01:00:00Z"}})
+                + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": pad}})
+                + "\n",
+                encoding="utf-8",
+            )
+        with self.assertRaises(SwitcherError) as cm:
+            resolve_session(self.tmp, "01a2f001", profile_filter="opencode")
+        self.assertIn("--shared", str(cm.exception))
+        self.assertIn("--isolated", str(cm.exception))
+        r_sh = resolve_session(self.tmp, "01a2f001", profile_filter="opencode", storage_filter="shared")
+        r_iso = resolve_session(self.tmp, "01a2f001", profile_filter="opencode", storage_filter="isolated")
+        self.assertEqual(r_sh["storage_profile"], "official")
+        self.assertEqual(r_iso["storage_profile"], "opencode")
+
+        # 2) merge preserves newer isolated sqlite title AND writes session_index.jsonl for sessions not yet in main DB
+        iso_db = self.tmp / "profiles" / "opencode" / "state_5.sqlite"
+        with sqlite3.connect(str(iso_db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.execute("INSERT INTO threads VALUES (?, ?, ?, ?)", (sid_same, "opencode", "raw", "隔离库最新标题"))
+            conn.commit()
+        main_db = self.tmp / "state_5.sqlite"
+        with sqlite3.connect(str(main_db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.execute("INSERT INTO threads VALUES (?, ?, ?, ?)", (sid_same, "openai", "short", "主库旧标题"))
+            conn.commit()
+        with redirect_stdout(io.StringIO()):
+            merge_sessions(apply=True, as_json=True, codex_home=self.tmp)
+        with sqlite3.connect(str(main_db)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT model_provider, name FROM threads WHERE id = ?", (sid_same,)).fetchone(),
+                ("opencode", "opencode - 隔离库最新标题"),
+            )
+        self.assertIn("opencode - 隔离库最新标题", (self.tmp / "session_index.jsonl").read_text(encoding="utf-8"))
+
+        # 3) list_profiles_json counts shared sessions AND resolves env_key
+        (self.tmp / "envp.config.toml").write_text(
+            'model_provider = "envp"\nmodel = "gpt-test"\n\n'
+            '[model_providers.envp]\nbase_url = "https://env.example/v1"\nenv_key = "CSW_AUDIT_ENV_KEY"\n',
+            encoding="utf-8",
+        )
+        old_env = os.environ.get("CSW_AUDIT_ENV_KEY")
+        os.environ["CSW_AUDIT_ENV_KEY"] = "sk-audit-env-secret-12345"
+        try:
+            items = {i["name"]: i for i in json.loads(list_profiles_json(self.tmp))}
+            self.assertEqual(items["opencode"]["sessions"], 1)
+            self.assertTrue(items["envp"]["key_ok"])
+        finally:
+            if old_env is None:
+                os.environ.pop("CSW_AUDIT_ENV_KEY", None)
+            else:
+                os.environ["CSW_AUDIT_ENV_KEY"] = old_env
+
+        # 4) set_shared_active_profile preserves user's review_model and delete_profile purges managed block
+        cfg = self.tmp / "config.toml"
+        cfg.write_text('model = "gpt-official"\nreview_model = "gpt-review-custom"\n', encoding="utf-8")
+        sync_shared_config(self.tmp)
+        set_shared_active_profile(self.tmp, "envp")
+        self.assertIn("[model_providers.envp]", cfg.read_text(encoding="utf-8"))
+        # Placeholder key in opencode must NOT be written into shared config.toml
+        self.assertNotIn("<你的Key>", cfg.read_text(encoding="utf-8"))
+
+        with redirect_stdout(io.StringIO()):
+            delete_profile("envp", yes=True, codex_home=self.tmp)
+        after_del = cfg.read_text(encoding="utf-8")
+        self.assertNotIn("[model_providers.envp]", after_del)
+        parsed_after = load_toml(cfg)
+        self.assertNotIn("model_provider", parsed_after)
+        self.assertEqual(parsed_after["model"], "gpt-official")
+        self.assertEqual(parsed_after["review_model"], "gpt-review-custom")
+
 
 if __name__ == "__main__":
     unittest.main()

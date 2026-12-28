@@ -1,5 +1,19 @@
 # Changelog
 
+## v5.0.1 — 2026-12-28
+
+### Fixed / 修复
+- **同 Profile 共享/隔离双副本可消歧**：`sessions show / resume / copy / move / rename / remove` 新增 `--shared` / `--isolated` 显式消歧，报错候选会清晰标注 `(shared)` 与 `(isolated:<name>)` 并提示 `csw sessions merge --apply`。
+- **`sessions merge --apply` 保留隔离库最新标题**：合并时同步带回 `profiles/<name>/state_5.sqlite` / `session_index.jsonl` 中更新过的会话名称，即使主库尚无 `threads` 行也会写入主目录 `session_index.jsonl`。
+- **修复 `list --json` 与 `show` 会话计数及 `env_key` 误判**：统计口径对齐共享模式（统计共享 + 隔离全部会话），且 `list --json` 改用 `resolve_profile_key` 正确识别 `env_key`。
+- **防止 `csw vscode <profile>` 后再运行 `csw official` 带错第三方模型/目录**：`launch_official` 检测到 `config.toml` 顶层残留第三方激活项时自动还原官方配置；`set_shared_active_profile("official")` 不再误删用户自定义 `review_model`。
+- **`delete <profile>` 同步清理共享 `config.toml` 托管块**：删除 profile 后立即移除其 `[model_providers.<name>]`（含 Key）及悬空激活项。
+- **`sync-models` 尊重自定义 `model_catalog_json` 文件名**，不再硬编码 `<name>-models.json`。
+- **`doctor` 适配 v5.0 共享模式**：移除误导性的「独立会话目录尚未初始化」提示，新增未合并隔离会话提示与自定义 `notify` 检查。
+- **跨平台与健壮性细节**：修复 Windows 下 `notify` 兜底路径缺少 `.cmd` 后缀、跳过占位符 Key 写入共享 `config.toml`、`write_text_atomic` 改用唯一临时文件、`sessions` 子命令拒绝未知 `--flag`。
+
+---
+
 ## v5.0.0 — 2026-12-28
 
 ### Changed / Breaking Behavior

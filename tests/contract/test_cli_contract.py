@@ -1058,6 +1058,43 @@ class CliContractTests(unittest.TestCase):
             self.assertEqual(rc.returncode, 0)
             self.assertIn(expected, rc.stdout)
 
+        # 5) Unknown flag rejected on sessions move & custom model_catalog_json honored by sync-models
+        r_bad_flag = self.run_cli("sessions", "move", sid_off[:8], "opencode", "--bogus-flag")
+        self.assertNotEqual(r_bad_flag.returncode, 0)
+        self.assertIn("不支持参数", r_bad_flag.stderr)
+
+        (self.codex_home / "customcat.config.toml").write_text(
+            'model_provider = "customcat"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "my-custom-catalog.json"\n\n'
+            "[model_providers.customcat]\n"
+            f'base_url = "{self.base_url}"\n'
+            "requires_openai_auth = false\n"
+            'experimental_bearer_token = "sk-0123456789abcdef"\n',
+            encoding="utf-8",
+        )
+        r_cc = self.run_cli("sync-models", "customcat")
+        self.assertEqual(r_cc.returncode, 0, r_cc.stderr + r_cc.stdout)
+        self.assertTrue((self.codex_home / "my-custom-catalog.json").is_file())
+        self.assertFalse((self.codex_home / "customcat-models.json").exists())
+
+        # 6) launch_official clears third-party top-level model_provider/catalog left by vscode switch
+        cfg = self.codex_home / "config.toml"
+        cfg.write_text(
+            'model_provider = "opencode"\n'
+            'model = "gpt-test"\n'
+            'model_catalog_json = "opencode-models.json"\n',
+            encoding="utf-8",
+        )
+        (self.codex_home / "cache").mkdir(parents=True, exist_ok=True)
+        (self.codex_home / "cache" / "codex-switcher-official-model").write_text("gpt-official-saved\n", encoding="utf-8")
+        r_off_fix = self.run_cli("official", "--version")
+        self.assertEqual(r_off_fix.returncode, 0, r_off_fix.stderr + r_off_fix.stdout)
+        cfg_after = cfg.read_text(encoding="utf-8")
+        self.assertNotIn('model_provider = "opencode"', cfg_after)
+        self.assertNotIn('model_catalog_json = "opencode-models.json"', cfg_after)
+        self.assertIn('model = "gpt-official-saved"', cfg_after)
+
 
 if __name__ == "__main__":
     unittest.main()

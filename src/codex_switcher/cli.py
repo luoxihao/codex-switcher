@@ -188,8 +188,9 @@ def _cmd_delete(args: List[str]) -> int:
     return 0
 
 
-def _extract_profile_flag(args: List[str]):
+def _parse_session_target_flags(args: List[str], sub_name: str):
     profile_filter: Optional[str] = None
+    storage_filter: Optional[str] = None
     positional: List[str] = []
     idx = 0
     while idx < len(args):
@@ -199,10 +200,20 @@ def _extract_profile_flag(args: List[str]):
                 raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
             profile_filter = args[idx + 1]
             idx += 2
+        elif arg == "--shared":
+            storage_filter = "shared"
+            idx += 1
+        elif arg == "--isolated":
+            storage_filter = "isolated"
+            idx += 1
+        elif arg.startswith("-"):
+            raise SwitcherError(
+                f"sessions {sub_name} 不支持参数：{arg}（查看用法：csw sessions {sub_name} --help）"
+            )
         else:
             positional.append(arg)
             idx += 1
-    return profile_filter, positional
+    return profile_filter, storage_filter, positional
 
 
 def _cmd_sessions(args: List[str]) -> int:
@@ -216,6 +227,7 @@ def _cmd_sessions(args: List[str]) -> int:
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "show"])
         prof_filter: Optional[str] = None
+        storage_filter: Optional[str] = None
         limit = 6
         as_json = False
         query = ""
@@ -227,6 +239,12 @@ def _cmd_sessions(args: List[str]) -> int:
                     raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
                 prof_filter = args[idx + 1]
                 idx += 2
+            elif arg == "--shared":
+                storage_filter = "shared"
+                idx += 1
+            elif arg == "--isolated":
+                storage_filter = "isolated"
+                idx += 1
             elif arg in ("--limit", "-n"):
                 if idx + 1 >= len(args) or not args[idx + 1].isdigit():
                     raise SwitcherError("请为 --limit 指定正整数，例如：--limit 10")
@@ -242,7 +260,13 @@ def _cmd_sessions(args: List[str]) -> int:
                 idx += 1
             else:
                 raise SwitcherError("sessions show 只能指定一个会话 ID 或前缀。")
-        show_session(query, profile_filter=prof_filter, limit=limit, as_json=as_json)
+        show_session(
+            query,
+            profile_filter=prof_filter,
+            storage_filter=storage_filter,
+            limit=limit,
+            as_json=as_json,
+        )
         return 0
     if sub == "resume":
         sub_args = args[1:]
@@ -253,6 +277,7 @@ def _cmd_sessions(args: List[str]) -> int:
                 "请指定会话 ID（支持短前缀）或 --last，例如：codex-switcher sessions resume 01a2a080"
             )
         profile_filter: Optional[str] = None
+        storage_filter: Optional[str] = None
         use_last = False
         query = ""
         extra: List[str] = []
@@ -267,6 +292,12 @@ def _cmd_sessions(args: List[str]) -> int:
                     raise SwitcherError("请为 --profile 指定 profile 名称，例如：--profile official")
                 profile_filter = sub_args[idx + 1]
                 idx += 2
+            elif storage_filter is None and arg == "--shared":
+                storage_filter = "shared"
+                idx += 1
+            elif storage_filter is None and arg == "--isolated":
+                storage_filter = "isolated"
+                idx += 1
             elif not query and arg == "--last":
                 use_last = True
                 idx += 1
@@ -282,33 +313,36 @@ def _cmd_sessions(args: List[str]) -> int:
             query=query,
             use_last=use_last,
             profile_filter=profile_filter,
+            storage_filter=storage_filter,
             extra_args=extra,
         )
     if sub in ("remove", "rm"):
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "remove"])
-        prof_filter, pos = _extract_profile_flag(args[1:])
-        remove_session(pos[0] if pos else "", profile_filter=prof_filter)
+        prof_filter, storage_filter, pos = _parse_session_target_flags(args[1:], "remove")
+        remove_session(pos[0] if pos else "", profile_filter=prof_filter, storage_filter=storage_filter)
         return 0
     if sub == "rename":
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "rename"])
-        prof_filter, pos = _extract_profile_flag(args[1:])
+        prof_filter, storage_filter, pos = _parse_session_target_flags(args[1:], "rename")
         rename_session(
             pos[0] if pos else "",
             pos[1] if len(pos) > 1 else "",
             profile_filter=prof_filter,
+            storage_filter=storage_filter,
         )
         return 0
     if sub in ("copy", "move"):
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", sub])
-        prof_filter, pos = _extract_profile_flag(args[1:])
+        prof_filter, storage_filter, pos = _parse_session_target_flags(args[1:], sub)
         transfer_session(
             sub,
             pos[0] if pos else "",
             pos[1] if len(pos) > 1 else "",
             profile_filter=prof_filter,
+            storage_filter=storage_filter,
         )
         return 0
     if sub == "tag":

@@ -34,9 +34,9 @@ try {
     if (-not (Test-Path -LiteralPath $cswPath -PathType Leaf)) { throw "missing $cswPath" }
     if (-not (Test-Path -LiteralPath (Join-Path $libDir 'codex_switcher\__main__.py') -PathType Leaf)) { throw 'missing installed python package' }
     $verOut = & $cmdPath --version
-    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '5\.0\.0') { throw "unexpected version output: $verOut" }
+    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '5\.0\.1') { throw "unexpected version output: $verOut" }
     $cswVer = & $cswPath --version
-    if ($LASTEXITCODE -ne 0 -or ($cswVer -join '') -notmatch '5\.0\.0') { throw "unexpected csw version output: $cswVer" }
+    if ($LASTEXITCODE -ne 0 -or ($cswVer -join '') -notmatch '5\.0\.1') { throw "unexpected csw version output: $cswVer" }
 
     $pyExe = if (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { 'python' }
     $pyArgs = if ($pyExe -eq 'py') { @('-3') } else { @() }

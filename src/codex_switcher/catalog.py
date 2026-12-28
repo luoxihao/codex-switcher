@@ -13,6 +13,7 @@ from .homes import refresh_profile_catalog_link
 from .http_client import http_request
 from .paths import bundled_deepseek_catalog, find_codex, get_codex_home, get_profile_config_path
 from .profiles import (
+    get_catalog_name,
     is_official_alias,
     is_placeholder_key,
     list_profiles,
@@ -241,7 +242,8 @@ def sync_models(name: str, codex_home: Optional[Path] = None) -> None:
 
     extra_headers = get_provider_headers(profile_file)
     ids = fetch_remote_models(base_url, api_key, extra_headers=extra_headers)
-    catalog_path = home / f"{name}-models.json"
+    catalog_name = get_catalog_name(profile_file, name)
+    catalog_path = Path(catalog_name) if Path(catalog_name).is_absolute() else (home / catalog_name)
 
     source_files = [
         home / "models_cache.json",

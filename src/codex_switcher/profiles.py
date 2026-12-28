@@ -117,6 +117,7 @@ def get_profile_details(name: str, codex_home: Optional[Path] = None) -> Dict[st
 
     model = get_toml_string(target, "model")
     p_home = get_profile_home(home, name)
+    session_counts = _count_sessions_by_profile(home)
     return {
         "name": name,
         "config_path": str(target),
@@ -134,7 +135,7 @@ def get_profile_details(name: str, codex_home: Optional[Path] = None) -> Dict[st
         "models": models,
         "home": str(p_home),
         "home_initialized": p_home.is_dir(),
-        "sessions": count_profile_sessions(p_home),
+        "sessions": session_counts.get(name, 0),
     }
 
 
@@ -161,8 +162,10 @@ def show_profile(name: str, as_json: bool = False, codex_home: Optional[Path] = 
         print(f"  模型目录：{info['catalog_path']}（{info['model_count']} 个：{preview}）")
     else:
         print(f"  模型目录：{info['catalog_path']}（不存在，可运行 sync-models {name}）")
-    home_state = "已初始化" if info["home_initialized"] else "未初始化（首次启动时自动创建）"
-    print(f"  独立目录：{info['home']}（{home_state}，{info['sessions']} 个会话）")
+    if info["home_initialized"]:
+        print(f"  独立目录：{info['home']}（已初始化，共 {info['sessions']} 个会话）")
+    else:
+        print(f"  会话数量：{info['sessions']} 个（共享模式默认使用 {get_codex_home()}）")
 
 
 def resolve_profile_key(profile_path: Path) -> str:
@@ -189,6 +192,16 @@ def get_catalog_name(profile_path: Path, name: str) -> str:
     return get_toml_string(profile_path, "model_catalog_json") or f"{name}-models.json"
 
 
+def _count_sessions_by_profile(codex_home: Path) -> Dict[str, int]:
+    from .sessions_store import scan_sessions
+
+    counts: Dict[str, int] = {}
+    for row in scan_sessions(codex_home):
+        p = str(row["profile"])
+        counts[p] = counts.get(p, 0) + 1
+    return counts
+
+
 def count_profile_sessions(profile_home: Path) -> int:
     sdir = profile_home / "sessions"
     if not sdir.is_dir():
@@ -198,13 +211,14 @@ def count_profile_sessions(profile_home: Path) -> int:
 
 def list_profiles_json(codex_home: Optional[Path] = None) -> str:
     home = codex_home or get_codex_home()
+    session_counts = _count_sessions_by_profile(home)
     out = []
     for name in list_profiles(home):
         path = get_profile_config_path(home, name)
         model = get_toml_string(path, "model")
         base_url = get_toml_string(path, "base_url")
         catalog = get_toml_string(path, "model_catalog_json")
-        key = get_toml_string(path, "experimental_bearer_token")
+        key = resolve_profile_key(path)
         p_home = get_profile_home(home, name)
         out.append(
             {
@@ -214,7 +228,7 @@ def list_profiles_json(codex_home: Optional[Path] = None) -> str:
                 "catalog": catalog,
                 "key_ok": not is_placeholder_key(key),
                 "home": str(p_home),
-                "sessions": count_profile_sessions(p_home),
+                "sessions": session_counts.get(name, 0),
             }
         )
     return json.dumps(out, ensure_ascii=False, indent=2)
@@ -339,6 +353,17 @@ def delete_profile(
             print("已取消。")
             return
     target.unlink()
+    # Clean up deleted profile's managed provider block (and active pointer if set) from shared config.toml
+    shared_cfg = home / "config.toml"
+    if shared_cfg.is_file():
+        from .shared_config import MANAGED_START, set_shared_active_profile, sync_shared_config
+
+        cfg_text = shared_cfg.read_text(encoding="utf-8", errors="replace")
+        cur_active = get_toml_string(shared_cfg, "model_provider")
+        if cur_active == name:
+            set_shared_active_profile(home, "official")
+        elif MANAGED_START in cfg_text:
+            sync_shared_config(home, install_notify=False)
     if purge:
         for fname in (f"{name}-models.json", f"{name}-models.json.bak"):
             fpath = home / fname
