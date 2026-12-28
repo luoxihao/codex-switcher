@@ -10,6 +10,10 @@ from .profiles import list_profile_models, list_profiles
 from .sessions import session_completions
 
 TOP_LEVEL_COMMANDS = (
+    "agent",
+    "task",
+    "workflow",
+    "skill",
     "list",
     "create",
     "edit",
@@ -57,6 +61,20 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         if len(words) == 3 and words[1] == "import":
             return ["cc-switch"]
         return []
+    if first in ("agent", "workflow", "task"):
+        if len(words) == 2:
+            if first == "task":
+                return "run list status logs report stats stop cancel retry resume diff apply clean".split()
+            return "list add edit test remove path".split() + (["setup"] if first == "agent" else [])
+        if words[-2] == "--profile":
+            return ["official"] + list_profiles(home)
+        return []
+    if first == "skill":
+        if len(words) == 2:
+            return ["install", "uninstall", "path", "show"]
+        if words[-2] == "--target":
+            return ["codex", "claude", "agents", "all"]
+        return ["--target", "--dir"]
     if first == "list":
         return ["--json"] if len(words) == 2 else []
     if first == "edit":

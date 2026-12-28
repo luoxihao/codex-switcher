@@ -485,6 +485,24 @@ def _dispatch(argv: List[str]) -> int:
     if cmd in ("-V", "--version", "version"):
         print(f"codex-switcher {__version__}")
         return 0
+    if cmd in ("agent", "workflow", "task"):
+        # Keep existing same-named profiles launchable.
+        if get_profile_config_path(get_codex_home(), cmd).is_file() and (
+            not rest or rest[0] not in (
+                "run", "status", "report", "stats", "logs", "list", "cancel", "stop", "resume",
+                "retry", "diff", "apply", "clean", "add", "edit", "setup", "remove", "test", "path",
+            )
+        ):
+            return launch_profile(cmd, rest)
+        from .task_cli import dispatch
+        return dispatch(cmd, rest)
+    if cmd == "skill":
+        if get_profile_config_path(get_codex_home(), cmd).is_file() and (
+            not rest or rest[0] not in ("install", "uninstall", "path", "show", "-h", "--help")
+        ):
+            return launch_profile(cmd, rest)
+        from .skill_install import dispatch as skill_dispatch
+        return skill_dispatch(rest)
     if cmd == "list":
         if any(is_help_flag(a) for a in rest):
             return _print_help(["list"])
