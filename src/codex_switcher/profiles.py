@@ -47,6 +47,7 @@ RESERVED_NAMES = frozenset(
         "version",
         "completion",
         "__complete",
+        "__on-turn-complete",
     }
 )
 

@@ -30,8 +30,10 @@ from .profiles import (
     show_profile,
     validate_name,
 )
+from .session_tagger import handle_turn_complete, tag_sessions
 from .sessions import (
     list_sessions_output,
+    merge_sessions,
     organize_sessions,
     print_stats,
     remove_session,
@@ -309,6 +311,35 @@ def _cmd_sessions(args: List[str]) -> int:
             profile_filter=prof_filter,
         )
         return 0
+    if sub == "tag":
+        if any(is_help_flag(a) for a in args[1:]):
+            return _print_help(["sessions", "tag"])
+        apply = False
+        strip = False
+        as_json = False
+        for arg in args[1:]:
+            if arg == "--apply":
+                apply = True
+            elif arg == "--strip":
+                strip = True
+            elif arg == "--json":
+                as_json = True
+            else:
+                raise SwitcherError(f"sessions tag 不支持参数：{arg}（查看用法：csw sessions tag --help）")
+        return tag_sessions(apply=apply, strip=strip, as_json=as_json)
+    if sub == "merge":
+        if any(is_help_flag(a) for a in args[1:]):
+            return _print_help(["sessions", "merge"])
+        apply = False
+        as_json = False
+        for arg in args[1:]:
+            if arg == "--apply":
+                apply = True
+            elif arg == "--json":
+                as_json = True
+            else:
+                raise SwitcherError(f"sessions merge 不支持参数：{arg}（查看用法：csw sessions merge --help）")
+        return merge_sessions(apply=apply, as_json=as_json)
     if sub == "organize":
         if any(is_help_flag(a) for a in args[1:]):
             return _print_help(["sessions", "organize"])
@@ -460,6 +491,8 @@ def _dispatch(argv: List[str]) -> int:
         if cands:
             safe_write_stdout("\n".join(cands) + "\n")
         return 0
+    if cmd == "__on-turn-complete":
+        return handle_turn_complete(rest)
     if cmd == "completion":
         if any(is_help_flag(a) for a in rest):
             return _print_help(["completion"])

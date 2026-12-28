@@ -4,7 +4,7 @@
 
 ## 简介
 
-- **按 Profile 隔离会话**：每个第三方 Profile 默认使用独立 `CODEX_HOME`（`~/.codex/profiles/<名称>`），Codex 左侧栏只显示当前供应商的会话；CLI 与 VS Code 共用同一 Profile 会话，且自动软链共享 `skills`、`rules`、`AGENTS.md`、`plugins` 与 `auth.json`。
+- **共享会话可见 + 自动前缀标识（v5.0+ 默认）**：所有供应商默认共用 `~/.codex`，在 Codex 侧边栏互相可见全部会话，并通过 Codex `notify` 回调 + 退出兜底自动将每个会话命名为 `<profile> - <原名称>`（如 `opencode - ...`、`codex-5288 - ...`、`official - ...`）；如需按目录隔离可随时传 `--isolated` 或设置 `CODEX_SWITCHER_ISOLATED_HOME=1`。
 - 按中转站当前 `/models` 列表增删 Profile 模型目录，未知模型自动生成兼容条目，`/model` 可直接切换仍受支持的模型；支持 `sync-models --all` 一键同步全部配置。
 - 提供 `create` / `edit` / `delete [--purge]` / `list [--json]` / `show [--json]`、模型同步与切换（`model`）、双协议连通性探测与自动修复（`test [--all-models] [--fix] [--json]`）、环境诊断与安全修复（`doctor [--fix] [--json]`）、后台守护进程管理（`daemon <status|stop>`）、CC Switch 只读导入（`import cc-switch`）、跨 Profile 会话管理（`sessions [--profile] [--search] [--json]` / `organize [--apply]` / `copy` / `move` / `remove` / `rename` / `stats [--json]`）、中英双语帮助、shell 补全、VS Code 集成和强制返回官方。
 - API Key 持久保存在本机 Profile TOML，不依赖临时环境变量。
@@ -63,6 +63,8 @@ csw sessions                  # 列出所有 profile 的会话（含首条对话
 csw sessions show 01a2a080    # 预览会话元数据与前后几轮对话内容
 csw sessions resume 01a2a080  # 按 UUID 短前缀自动切 profile 恢复会话
 csw sessions resume --last    # 自动恢复跨 profile 最近一条会话
+csw sessions tag [--apply]    # 预览/批量为会话名称加上 <profile> - 前缀（--strip 可还原）
+csw sessions merge [--apply]  # 预览/将旧隔离目录会话安全合并回共享主目录并去重
 csw sessions --search 网关    # 按主题 / 目录 / ID / Provider 关键词搜索
 csw sessions --profile my-api # 只看指定 profile 的会话
 csw sessions organize         # 预览旧第三方会话归位与重复清理（加 --apply 执行）
@@ -80,7 +82,7 @@ codex-switcher create my-api
 codex-switcher edit my-api
 codex-switcher sync-models --all
 codex-switcher model my-api gpt-6.1-sol
-codex-switcher my-api                    # 独立会话空间启动（加 --shared 可共享会话）
+csw my-api                    # 默认共享会话空间启动（加 --isolated 可切回目录隔离）
 codex-switcher official
 ```
 

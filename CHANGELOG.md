@@ -1,5 +1,22 @@
 # Changelog
 
+## v5.0.0 — 2026-12-28
+
+### Changed / Breaking Behavior
+- **默认切换为共享会话模式（Shared Mode）**：`csw <profile>` 与 `csw vscode <profile>` 默认共用 `~/.codex`，各供应商在 Codex 侧边栏互相可见全部会话；如需继续使用按目录隔离模式，可传 `--isolated` 或设置 `CODEX_SWITCHER_ISOLATED_HOME=1`（旧 `--shared` 参数保留兼容）。
+- 自动将各第三方配置同步到 `~/.codex/config.toml` 底部托管块 `# >>> codex-switcher managed providers >>>`，以 profile 名称作为独立 provider ID 并强制 `requires_openai_auth = false`，彻底避免与主目录官方 `auth.json` 冲突；CLI 启动采用单进程 `-c` 覆盖，支持多终端并行运行不同供应商互不覆盖。
+
+### Added / 新增
+- **自动会话名称前缀 `<profile> - <原名称>`**（覆盖 `official` 与全部第三方 profile）：
+  - 在共享 `config.toml` 自动注册 Codex `notify = ["codex-switcher", "__on-turn-complete"]` 回调（已有自定义 `notify` 时保留不覆盖），每轮对话结束自动幂等更新 `state_5.sqlite`（`threads.name`）与 `session_index.jsonl`（`thread_name`）；
+  - CLI 退出 Codex 时附带一次退出兜底打标，覆盖刚生成的异步 AI 标题；
+  - 新增 `csw sessions tag [--apply] [--strip] [--json]`，支持预览/批量打标及一键剥离前缀还原。
+- **旧隔离会话安全合并 `csw sessions merge [--apply] [--json]`**：默认 dry-run 预览，加 `--apply` 将 `~/.codex/profiles/*/sessions/` 历史会话安全合并回共享 `~/.codex/sessions/`，自动去重、重写 `model_provider` 并同步加前缀。
+- `csw sessions resume` 智能识别会话存储位置：已合并的共享会话在默认共享模式下恢复，未合并的旧隔离会话自动附带 `--isolated` 恢复。
+- 新增 `shared_config.py` / `session_tagger.py` 单元测试、契约测试以及真实 Codex 二进制「默认共享模式 + 官方 `auth.json` 共存 + `notify` 自动打标」端到端冒烟测试。
+
+---
+
 ## v4.4.0 — 2026-12-25
 
 ### Added / 新增

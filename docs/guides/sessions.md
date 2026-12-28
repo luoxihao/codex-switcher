@@ -2,23 +2,32 @@
 
 > 本文说明按 Profile 隔离的会话机制，以及如何用 `codex-switcher sessions` 跨 Profile 查看、筛选、迁移、重命名与删除会话。返回 [README](../../README.md)。
 
-## 按 Profile 隔离会话（默认）
+## 共享会话模式与自动前缀标识（v5.0+ 默认）
 
-从 v3.5.0 起，每个第三方 Profile 默认运行在独立的 `CODEX_HOME`：
+从 **v5.0.0** 起，所有供应商默认共用 `~/.codex`：
+- 不同供应商创建的会话在 Codex 侧边栏**互相可见**；
+- `csw` 会自动把第三方供应商以独立 ID（profile 名称、`requires_openai_auth = false`）同步到 `~/.codex/config.toml` 托管块，CLI 启动使用单进程 `-c` 覆盖，多终端并行运行不同供应商互不干扰；
+- 通过 Codex `notify` 回调 + CLI 退出兜底，每条会话名称都会自动打上 `<profile> - <原名称>` 前缀（如 `opencode - 评估改动`、`codex-5288 - 创建 PDF`、`official - 查找算法`）。
 
-- Linux/macOS：`~/.codex/profiles/<名称>`
-- Windows：`%USERPROFILE%\.codex\profiles\<名称>`
-- 官方配置（`official`）：继续使用主目录 `~/.codex`
-
-启动时 `codex-switcher` 会自动同步该 Profile 的配置（并保留 Codex 保存的 `[projects.*]` 信任目录与 `[tui.*]` 设置），同时软链共享主目录下的 `skills/`、`rules/`、`AGENTS.md`、`plugins/`、`models_cache.json`、`auth.json` 和对应的模型目录 JSON。
-
-这样：
-- **Codex 左侧会话栏只会显示当前 Profile/供应商自己的会话**，不再跨供应商混在一起；
-- 同一个 Profile 在 **CLI 与 VS Code** 下共享同一套会话；
-- 如果你仍想临时回到旧版共享目录模式，可传 `--shared` 或设置 `CODEX_SWITCHER_SHARED_HOME=1`：
+如需批量补齐或还原前缀：
 
 ```sh
-codex-switcher my-api --shared
+csw sessions tag                 # 预览待打标的会话
+csw sessions tag --apply         # 批量补齐 <profile> - 前缀
+csw sessions tag --strip --apply # 一键剥离前缀还原
+```
+
+从 v4.x 隔离模式升级后，可以把旧 `~/.codex/profiles/*/sessions/` 历史会话一键安全合并回共享目录：
+
+```sh
+csw sessions merge               # 默认预览（dry-run），不修改文件
+csw sessions merge --apply       # 合并回 ~/.codex/sessions/ 并去重、自动打标
+```
+
+如仍希望某个窗口使用独立目录隔离模式，可传 `--isolated` 或设置 `CODEX_SWITCHER_ISOLATED_HOME=1`：
+
+```sh
+csw my-api --isolated
 ```
 
 ## 列出、搜索与 JSON 输出

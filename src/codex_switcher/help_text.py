@@ -7,14 +7,14 @@ MAIN_HELP = """codex-switcher (简写 / alias: csw) — Codex CLI / VS Code 多�
 用法 / Usage:
   codex-switcher [command] [options]
   csw [command] [options]
-  csw <profile> [--shared] [Codex args...]
+  csw <profile> [--isolated] [Codex args...]
 
 启动 / Launch:
   (无参数 / no args)    交互选择 official/profile（回车继续上次）/ Interactive picker (Enter=last)
-  <profile>             在独立会话空间启动 Codex / Launch profile in isolated CODEX_HOME
+  <profile>             在共享会话空间启动 Codex（加 --isolated 隔离）/ Launch in shared CODEX_HOME
   last, -               启动上次使用的 profile 或 official / Relaunch last used target
   official              使用官方 OpenAI Codex（别名 / aliases: default, reset, restore）
-  vscode <profile>      使用独立环境启动 VS Code Codex / Launch VS Code with profile CODEX_HOME
+  vscode <profile>      使用共享环境启动 VS Code（加 --isolated 隔离）/ Launch VS Code with profile
 
 Profile 管理 / Profile Management:
   list [--json]         列出所有 profile / List configured profiles
@@ -34,6 +34,8 @@ Profile 管理 / Profile Management:
   sessions              列出或搜索跨 profile 会话 / List or search sessions across profiles
   sessions show         预览会话元数据与前后对话内容 / Preview session metadata & messages
   sessions resume       按 ID 前缀或 --last 自动恢复会话 / Resume session across profiles
+  sessions tag          为会话名批量添加或剥离 <profile> - 前缀 / Tag or strip session prefixes
+  sessions merge        预览/合并旧隔离目录会话回主目录 / Merge isolated sessions to shared home
   sessions organize     预览/执行旧会话归位与去重 / Preview or apply migration & dedup
   sessions copy         复制会话到目标 profile / Copy session to another profile
   sessions move         移动会话到目标 profile / Move session to another profile
@@ -47,15 +49,17 @@ Profile 管理 / Profile Management:
   help [command]        显示总帮助或子命令帮助 / Show general or subcommand help
   version, -V           显示版本号 / Show version
 
-会话隔离 / Session Isolation:
-  第三方 profile 默认使用独立 CODEX_HOME（~/.codex/profiles/<name>），CLI 与 VS Code 共用，
-  并自动软链共享 skills / rules / AGENTS.md / plugins / auth.json。
-  Third-party profiles run in isolated CODEX_HOME (~/.codex/profiles/<name>) shared between
-  CLI and VS Code, with reusable assets linked from the primary Codex home.
+共享会话与前缀标识 / Shared Sessions & Prefix Tagging (v5.0+):
+  默认使用共享 CODEX_HOME（~/.codex），各 provider 互相可见所有会话，并通过 notify 回调与退出兜底
+  自动将 Codex 侧边栏会话名标记为 `<profile> - <原名称>`（如 `opencode - ...`、`official - ...`）。
+  如需回退旧版按目录隔离，可传 `--isolated` 或设置 `CODEX_SWITCHER_ISOLATED_HOME=1`。
+  Shared CODEX_HOME (~/.codex) is the default in v5.0+ so sessions are visible across providers
+  and auto-prefixed as `<profile> - <name>`. Pass `--isolated` for isolated per-profile homes.
 
 常用环境变量 / Environment Variables:
+  CODEX_SWITCHER_ISOLATED_HOME=1  启用独立目录隔离模式 / Default to isolated per-profile CODEX_HOME
+  CODEX_SWITCHER_NO_NOTIFY=1      禁用自动写入 Codex notify 回调 / Disable notify auto-tagging
   CODEX_SWITCHER_NO_AUTO_SYNC=1   关闭自动同步 / Disable automatic model catalog sync
-  CODEX_SWITCHER_SHARED_HOME=1    默认共享主目录 / Default to shared primary CODEX_HOME
   CODEX_SWITCHER_PROXY            official 代理覆盖 / Override proxy URL for official mode
   CODEX_SWITCHER_EDITOR           edit 默认编辑器 / Override editor (fallback: VISUAL/EDITOR)
   CODEX_SWITCHER_CODEX_HOME       覆盖 Codex 主目录 / Override primary CODEX_HOME
@@ -103,16 +107,16 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher vscode <profile|official> [--isolated] [VS Code args...]
 
 说明 / Description:
-  使用指定 profile 的独立 CODEX_HOME 启动 VS Code 窗口（与 CLI 会话互通）。
-  Launches VS Code inheriting the profile's isolated CODEX_HOME (shared with CLI).
+  默认在共享 CODEX_HOME（~/.codex）中激活指定供应商并启动 VS Code（与 CLI 会话互通且互相可见）。
+  Activates the provider in shared CODEX_HOME (~/.codex) and launches VS Code by default.
 
 选项 / Options:
-  --isolated    使用独立 VS Code 用户数据目录 / Launch with isolated VS Code user-data-dir
+  --isolated    使用独立 CODEX_HOME 与独立 VS Code 用户数据目录 / Use isolated home & user-data-dir
 
 示例 / Examples:
-  codex-switcher vscode loctek_gate
-  codex-switcher vscode loctek_gate --isolated
-  codex-switcher vscode official""",
+  csw vscode loctek_gate
+  csw vscode loctek_gate --isolated
+  csw vscode official""",
     "list": """用法 / Usage:
   codex-switcher list [--json]
 
@@ -298,7 +302,9 @@ SUBCOMMAND_HELP: Dict[str, str] = {
 子命令 / Subcommands:
   show <id> [--limit N]         预览会话元数据与对话内容 / Preview conversation messages
   resume <id|--last>            按短前缀或 --last 自动切 profile 恢复 / Resume across profiles
-  organize [--apply] [--json]   预览/执行旧会话归位与重复清理 / Migrate & dedup sessions
+  tag [--apply] [--strip]       批量添加或剥离 `<profile> - ` 名称前缀 / Tag or strip prefixes
+  merge [--apply] [--json]      合并旧隔离目录会话回主目录并去重 / Merge isolated homes to shared
+  organize [--apply] [--json]   隔离模式下归位与重复清理 / Migrate & dedup in isolated mode
   copy <id> <target-profile>    复制会话到另一 profile / Copy session to another profile
   move <id> <target-profile>    移动会话到另一 profile / Move session to another profile
   rename <id> [new-title]       重命名或清除自定义标题 / Rename or clear custom title
@@ -347,6 +353,38 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher sessions resume 01a2a080
   codex-switcher sessions resume 01a2a156 --profile opencode
   codex-switcher sessions resume --last""",
+    "sessions tag": """用法 / Usage:
+  codex-switcher sessions tag [--apply] [--strip] [--json]
+
+说明 / Description:
+  扫描 Codex 的 `state_5.sqlite` 与 `session_index.jsonl`，根据每条会话的 `model_provider`
+  自动添加 `<profile> - <原名称>` 前缀（幂等，不重复拼接）；默认仅预览（dry-run）。
+  Previews or applies `<profile> - <name>` prefixes in state_5.sqlite & session_index.jsonl.
+
+选项 / Options:
+  --apply    真正写入修改 / Apply prefix updates
+  --strip    剥离已添加的 `<profile> - ` 前缀 / Strip existing `<profile> - ` prefixes
+  --json     输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  csw sessions tag
+  csw sessions tag --apply
+  csw sessions tag --strip --apply""",
+    "sessions merge": """用法 / Usage:
+  codex-switcher sessions merge [--apply] [--json]
+
+说明 / Description:
+  将旧版隔离目录（`~/.codex/profiles/*/sessions/`）中的历史会话安全合并回共享主目录 `~/.codex/sessions/`，
+  自动按大小/时间去重、修正 `model_provider` 为对应 profile 名，并同步为会话名称打标。默认仅预览（dry-run）。
+  Safely merges legacy isolated profile sessions into shared `~/.codex/sessions/` (dry-run by default).
+
+选项 / Options:
+  --apply    真正执行合并与去重 / Apply planned merges and duplicate removals
+  --json     输出机器可读 JSON / Output machine-readable JSON
+
+示例 / Examples:
+  csw sessions merge
+  csw sessions merge --apply""",
     "sessions organize": """用法 / Usage:
   codex-switcher sessions organize [--apply] [--json]
 

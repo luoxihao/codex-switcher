@@ -22,10 +22,12 @@
 │   ├── doctor.py                     # doctor 诊断与 --fix 安全自动修复
 │   ├── daemon.py                     # 跨平台 app-server 守护进程 status / stop
 │   ├── cc_switch_import.py           # CC Switch SQLite 只读导入（dry-run 默认）
-│   ├── homes.py                      # 独立 CODEX_HOME 初始化与 [projects.*]/[tui.*] 保留
+│   ├── homes.py                      # 独立 CODEX_HOME 初始化（--isolated 模式）与 [projects.*]/[tui.*] 保留
+│   ├── shared_config.py              # 共享 config.toml 托管块同步、-c 覆盖与 VS Code 激活切换
+│   ├── session_tagger.py             # <profile> - <原名称> 自动打标、notify 回调与 --strip 还原
 │   ├── catalog.py                    # /models 同步与模型目录合并
 │   ├── sessions_store.py             # 会话根目录发现、mtime 元数据缓存与过滤
-│   ├── sessions.py                   # 跨 Profile 会话归位去重、迁移、重命名与统计
+│   ├── sessions.py                   # 跨 Profile 会话预览、恢复、合并、归位去重、迁移、重命名与统计
 │   ├── probe.py                      # test 双协议探测与 --fix 自动修复默认模型
 │   ├── launch.py                     # 启动 Codex（Unix exec 替换进程）与 VS Code
 │   ├── help_text.py                  # 分组中英文双语帮助文案
