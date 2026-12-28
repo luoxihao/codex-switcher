@@ -10,9 +10,10 @@ from .catalog import sync_models
 from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import find_codex, find_vscode, get_codex_home, get_profile_config_path, get_proxy_config_path, is_windows
-from .profiles import get_catalog_name, is_official_alias, reject_reserved_name, validate_name
+from .profiles import get_catalog_name, is_official_alias, list_profiles, reject_reserved_name, validate_name
 from .session_tagger import tag_sessions
 from .shared_config import build_shared_cli_overrides, set_shared_active_profile, sync_shared_config
+from .toml_edit import get_toml_string
 
 _PROVIDER_ENV_VARS = (
     "ANTHROPIC_BASE_URL",
@@ -138,7 +139,16 @@ def launch_last(extra_args: List[str], codex_home: Optional[Path] = None) -> int
 def launch_official(extra_args: List[str], codex_home: Optional[Path] = None) -> int:
     home = codex_home or get_codex_home()
     codex_bin = find_codex()
-    sync_shared_config(home)
+    cfg_path = home / "config.toml"
+    if cfg_path.is_file():
+        active_prov = get_toml_string(cfg_path, "model_provider").strip()
+        if active_prov and active_prov.lower() != "openai" and active_prov in set(list_profiles(home)):
+            # Restore official top-level model & clear third-party catalog left by `csw vscode <profile>`
+            set_shared_active_profile(home, "official")
+        else:
+            sync_shared_config(home)
+    else:
+        sync_shared_config(home)
     env = os.environ.copy()
     for var in _OFFICIAL_CLEAR_ENV_VARS:
         env.pop(var, None)

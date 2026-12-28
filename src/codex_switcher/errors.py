@@ -2,7 +2,8 @@
 
 import os
 from pathlib import Path
-from typing import Union
+import tempfile
+from typing import Optional, Union
 
 
 class SwitcherError(Exception):
@@ -14,19 +15,29 @@ class SwitcherError(Exception):
 
 
 def write_text_atomic(path: Union[str, Path], content: str, mode: int = 0o600) -> None:
-    """Atomically write UTF-8 text via a temporary sibling file."""
+    """Atomically write UTF-8 text via a unique temporary sibling file."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f"{target.name}.codex-switcher-tmp.{os.getpid()}")
+    tmp_path: Optional[Path] = None
     try:
-        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=str(target.parent),
+            prefix=f".{target.name}.csw-",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = Path(f.name)
             f.write(content)
         if os.name != "nt":
-            os.chmod(tmp, mode)
-        os.replace(tmp, target)
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
     except Exception:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
         raise

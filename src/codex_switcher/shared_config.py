@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from .errors import write_text_atomic
-from .paths import get_profile_config_path
-from .profiles import get_catalog_name, list_profiles
+from .paths import get_profile_config_path, is_windows
+from .profiles import get_catalog_name, is_placeholder_key, list_profiles
 from .toml_edit import (
     get_provider_headers,
     get_toml_string,
@@ -37,19 +37,11 @@ def _resolve_notify_executable() -> str:
     found = shutil.which("codex-switcher")
     if found:
         return found
-    local_bin = Path.home() / ".local" / "bin" / "codex-switcher"
+    bin_name = "codex-switcher.cmd" if is_windows() else "codex-switcher"
+    local_bin = Path.home() / ".local" / "bin" / bin_name
     if local_bin.is_file():
         return str(local_bin)
     return "codex-switcher"
-
-
-def _has_top_level_notify(text: str) -> bool:
-    for line in text.splitlines():
-        if _SECTION_HEADER_RE.match(line):
-            break
-        if _TOP_NOTIFY_RE.match(line):
-            return True
-    return False
 
 
 def _ensure_notify_line(text: str, notify_bin: str) -> str:
@@ -100,7 +92,7 @@ def _render_provider_table(codex_home: Path, name: str) -> Optional[str]:
         f"wire_api = {quote_toml_string(wire_api)}",
         "requires_openai_auth = false",
     ]
-    if token:
+    if token and not is_placeholder_key(token):
         lines.append(f"experimental_bearer_token = {quote_toml_string(token)}")
     if env_key:
         lines.append(f"env_key = {quote_toml_string(env_key)}")
@@ -208,7 +200,7 @@ def set_shared_active_profile(codex_home: Path, target: str) -> Path:
     backup_path = _official_model_backup_path(codex_home)
 
     if target == "official":
-        remove_top_level_keys(cfg_path, ("model_provider", "model_catalog_json", "review_model"))
+        remove_top_level_keys(cfg_path, ("model_provider", "model_catalog_json"))
         if backup_path.is_file():
             saved_model = backup_path.read_text(encoding="utf-8", errors="replace").strip()
             if saved_model:

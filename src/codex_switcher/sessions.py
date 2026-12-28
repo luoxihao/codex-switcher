@@ -12,7 +12,7 @@ from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
-from .session_tagger import tag_sessions
+from .session_tagger import _sync_session_index, compute_tagged_name, tag_sessions
 from .sessions_store import (
     extract_session_messages,
     filter_sessions,
@@ -346,15 +346,57 @@ def _rewrite_session_provider(src_path: Path, dst_path: Path, target_provider: s
     write_text_atomic(dst_path, "".join(out_lines), mode=0o600)
 
 
-def _update_state_db_provider(state_db: Path, sid: str, target_provider: str) -> None:
+def _read_isolated_session_name(profile_home: Path, sid: str) -> str:
+    """Read the latest display name for `sid` from an isolated profile's sqlite DB or session_index."""
+    db = profile_home / "state_5.sqlite"
+    if db.is_file():
+        try:
+            with sqlite3.connect(str(db), timeout=3) as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+                if "id" in cols and "name" in cols:
+                    row = conn.execute("SELECT name FROM threads WHERE id = ?", (sid,)).fetchone()
+                    if row and row[0] and str(row[0]).strip():
+                        return str(row[0]).strip()
+        except Exception:
+            pass
+    idx_file = profile_home / "session_index.jsonl"
+    if idx_file.is_file():
+        found = ""
+        try:
+            for line in idx_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if isinstance(rec, dict) and str(rec.get("id") or "") == sid and rec.get("thread_name"):
+                    found = str(rec["thread_name"]).strip()
+        except Exception:
+            pass
+        if found:
+            return found
+    return ""
+
+
+def _update_state_db_provider(
+    state_db: Path,
+    sid: str,
+    target_provider: str,
+    preferred_name: str = "",
+) -> None:
     if not state_db.is_file():
         return
     try:
         with sqlite3.connect(str(state_db), timeout=5) as conn:
-            conn.execute(
-                "UPDATE threads SET model_provider = ? WHERE id = ?",
-                (target_provider, sid),
-            )
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+            if preferred_name and "name" in cols:
+                conn.execute(
+                    "UPDATE threads SET model_provider = ?, name = ? WHERE id = ?",
+                    (target_provider, preferred_name, sid),
+                )
+            else:
+                conn.execute(
+                    "UPDATE threads SET model_provider = ? WHERE id = ?",
+                    (target_provider, sid),
+                )
             conn.commit()
     except Exception:
         pass
@@ -475,19 +517,31 @@ def merge_sessions(apply: bool = False, as_json: bool = False, codex_home: Optio
     removed_dups = 0
     dst_root = home / "sessions"
     main_db = home / "state_5.sqlite"
+    extra_index_updates: Dict[str, str] = {}
+    known_prefixes = sorted(set(["official"] + list_profiles(home)), key=len, reverse=True)
 
     for m in merges:
         src_path = Path(m["src_path"])
         if not src_path.is_file():
             continue
+        sid_s = str(m["sid"])
         target_provider = str(m["from_profile"])
+        iso_home = Path(m["src_root"]).parent
+        iso_name = _read_isolated_session_name(iso_home, sid_s)
+
         if m["replace_path"]:
             dst_path = Path(m["replace_path"])
         else:
             rel = os.path.relpath(str(src_path), str(m["src_root"]))
             dst_path = dst_root / rel
         _rewrite_session_provider(src_path, dst_path, target_provider)
-        _update_state_db_provider(main_db, str(m["sid"]), target_provider)
+        _update_state_db_provider(main_db, sid_s, target_provider, preferred_name=iso_name)
+
+        best_title = iso_name or str(m.get("topic") or "").strip()
+        if best_title:
+            tagged, _ = compute_tagged_name(best_title, target_provider, known_prefixes, strip=False)
+            if tagged:
+                extra_index_updates[sid_s] = tagged
 
         src_name = src_path.with_name(src_path.name + ".name")
         dst_name = dst_path.with_name(dst_path.name + ".name")
@@ -499,7 +553,7 @@ def merge_sessions(apply: bool = False, as_json: bool = False, codex_home: Optio
         src_path.unlink()
         merged_count += 1
         if not as_json:
-            print(f"[已合并] {m['sid'][:8]}  profiles/{m['from_profile']} -> shared (provider={target_provider})")
+            print(f"[已合并] {sid_s[:8]}  profiles/{m['from_profile']} -> shared (provider={target_provider})")
 
     for d in dedup:
         rm_path = Path(d["remove_path"])
@@ -512,7 +566,12 @@ def merge_sessions(apply: bool = False, as_json: bool = False, codex_home: Optio
             if not as_json:
                 print(f"[已去重] {d['sid'][:8]}（删除 profiles/{d['remove_profile']}，保留 {d['keep_profile']}）")
 
-    # Apply `<profile> - <name>` prefixes after merging
+    # Apply `<profile> - <name>` prefixes across sqlite & session_index.jsonl (including newly merged sessions)
+    if extra_index_updates:
+        try:
+            _sync_session_index(home, extra_index_updates)
+        except OSError:
+            pass
     tag_sessions(codex_home=home, apply=True, quiet=True)
 
     if as_json:
@@ -550,6 +609,7 @@ def _shorten_message(text: str, max_chars: int = 220) -> str:
 def show_session(
     query: str,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
     limit: int = 6,
     as_json: bool = False,
     codex_home: Optional[Path] = None,
@@ -560,7 +620,12 @@ def show_session(
     if limit <= 0:
         raise SwitcherError("--limit 必须为正整数。")
     home = codex_home or get_codex_home()
-    row = resolve_session(home, query, profile_filter=_normalize_profile_filter(profile_filter))
+    row = resolve_session(
+        home,
+        query,
+        profile_filter=_normalize_profile_filter(profile_filter),
+        storage_filter=storage_filter,
+    )
     path = Path(row["path"])
     messages = extract_session_messages(path)
     total = len(messages)
@@ -619,6 +684,7 @@ def resume_session(
     query: str = "",
     use_last: bool = False,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
     extra_args: Optional[List[str]] = None,
     codex_home: Optional[Path] = None,
 ) -> int:
@@ -633,6 +699,10 @@ def resume_session(
             for r in scan_sessions(home, profile_filter=norm_prof)
             if not str(r["profile"]).startswith("vscode:")
         ]
+        if storage_filter == "shared":
+            rows = [r for r in rows if str(r.get("storage_profile", r["profile"])) == "official"]
+        elif storage_filter == "isolated":
+            rows = [r for r in rows if str(r.get("storage_profile", r["profile"])) != "official"]
         if not rows:
             suffix = f"（profile={norm_prof}）" if norm_prof else ""
             raise SwitcherError(f"没有找到可恢复的会话{suffix}。")
@@ -642,7 +712,12 @@ def resume_session(
             raise SwitcherError(
                 "请指定会话 ID（支持短前缀）或 --last，例如：codex-switcher sessions resume 01a2a080"
             )
-        row = resolve_session(home, query, profile_filter=norm_prof)
+        row = resolve_session(
+            home,
+            query,
+            profile_filter=norm_prof,
+            storage_filter=storage_filter,
+        )
 
     prof = str(row["profile"])
     storage = str(row.get("storage_profile", prof))
@@ -665,11 +740,17 @@ def remove_session(
     sid: str,
     codex_home: Optional[Path] = None,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
 ) -> None:
     if not sid:
         raise SwitcherError("请指定要删除的会话 ID（支持短前缀），例如：codex-switcher sessions remove <会话ID>")
     home = codex_home or get_codex_home()
-    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    row = resolve_session(
+        home,
+        sid,
+        profile_filter=_normalize_profile_filter(profile_filter),
+        storage_filter=storage_filter,
+    )
     prof = str(row["profile"])
     full_sid = str(row["sid"])
     target = Path(row["path"])
@@ -693,11 +774,17 @@ def rename_session(
     topic: str = "",
     codex_home: Optional[Path] = None,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
 ) -> None:
     if not sid:
         raise SwitcherError("请指定会话 ID（支持短前缀），例如：codex-switcher sessions rename <会话ID> 新主题")
     home = codex_home or get_codex_home()
-    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    row = resolve_session(
+        home,
+        sid,
+        profile_filter=_normalize_profile_filter(profile_filter),
+        storage_filter=storage_filter,
+    )
     full_sid = str(row["sid"])
     target = Path(row["path"])
     name_file = target.with_name(target.name + ".name")
@@ -720,12 +807,18 @@ def transfer_session(
     codex_home: Optional[Path] = None,
     quiet: bool = False,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
 ) -> None:
     if not sid or not dest:
         raise SwitcherError(f"用法：codex-switcher sessions {mode} <会话ID> <目标profile> [--profile <源profile>]")
     validate_name(dest, "目标 profile 名称")
     home = codex_home or get_codex_home()
-    row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
+    row = resolve_session(
+        home,
+        sid,
+        profile_filter=_normalize_profile_filter(profile_filter),
+        storage_filter=storage_filter,
+    )
     src_prof = str(row.get("storage_profile", row["profile"]))
     src_root = Path(row["root"])
     src_path = Path(row["path"])

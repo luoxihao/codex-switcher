@@ -347,25 +347,43 @@ def resolve_session(
     codex_home: Path,
     query: str,
     profile_filter: Optional[str] = None,
+    storage_filter: Optional[str] = None,
 ) -> Dict:
     """Resolve a session ID or prefix to a single session; error with candidates on ambiguity."""
     matches = find_sessions(codex_home, query, profile_filter=profile_filter)
+    if storage_filter == "shared":
+        matches = [r for r in matches if str(r.get("storage_profile", r["profile"])) == "official"]
+    elif storage_filter == "isolated":
+        matches = [r for r in matches if str(r.get("storage_profile", r["profile"])) != "official"]
     if not matches:
-        suffix = f"（profile={profile_filter}）" if profile_filter else ""
+        parts = []
+        if profile_filter:
+            parts.append(f"profile={profile_filter}")
+        if storage_filter:
+            parts.append(f"storage={storage_filter}")
+        suffix = f"（{', '.join(parts)}）" if parts else ""
         raise SwitcherError(f"未找到会话：{query}{suffix}")
     if len(matches) == 1:
         return matches[0]
+
+    unique_sids = {r["sid"] for r in matches}
+    unique_profiles = {r["profile"] for r in matches}
+    same_profile_dup = len(unique_sids) == 1 and len(unique_profiles) == 1
 
     lines = [f"会话 '{query}' 匹配到多条记录（共 {len(matches)} 条）："]
     for r in matches:
         ts_short = (r["sort_ts"] or "未知")[:16].replace("T", " ")
         topic = r["topic"] or "（无主题）"
+        storage = str(r.get("storage_profile", r["profile"]))
+        loc = "shared" if storage == "official" else f"isolated:{storage}"
+        label = f"{r['profile']} ({loc})" if same_profile_dup else str(r["profile"])
         lines.append(
-            f"  - [{r['profile']}] {r['sid']}  ({r['size'] // 1024}KB, {ts_short})  {topic}"
+            f"  - [{label}] {r['sid']}  ({r['size'] // 1024}KB, {ts_short})  {topic}"
         )
-    unique_sids = {r["sid"] for r in matches}
-    if len(unique_sids) == 1:
-        lines.append("请使用 --profile <name> 指定要操作的副本（也可先运行 codex-switcher sessions organize 去重）。")
+    if same_profile_dup:
+        lines.append("请加 --shared 或 --isolated 指定要操作的副本（推荐运行 csw sessions merge --apply 合并去重）。")
+    elif len(unique_sids) == 1:
+        lines.append("请使用 --profile <name> 指定要操作的副本（也可运行 csw sessions merge --apply 合并去重）。")
     else:
         lines.append("请提供更长的会话 ID 前缀，或加 --profile <name> 缩小范围。")
     raise SwitcherError("\n".join(lines))

@@ -95,8 +95,37 @@ def run_doctor(
     legacy_vscode_dir = home / "codex-switcher-vscode"
     if legacy_vscode_dir.is_dir():
         global_hints.append(
-            f"检测到旧版 VS Code 隔离目录 {legacy_vscode_dir}（新版本已统一到 profiles/，确认无旧会话后可手动删除）。"
+            f"检测到旧版 VS Code 隔离目录 {legacy_vscode_dir}（新版本已默认共享 ~/.codex，确认无旧会话后可手动删除）。"
         )
+    profiles_dir = home / "profiles"
+    if profiles_dir.is_dir():
+        iso_session_count = sum(
+            1
+            for entry in profiles_dir.iterdir()
+            if entry.is_dir() and (entry / "sessions").is_dir()
+            for _ in (entry / "sessions").rglob("*.jsonl")
+        )
+        if iso_session_count > 0:
+            global_hints.append(
+                f"检测到 {iso_session_count} 个旧隔离目录会话（profiles/*/sessions/）；"
+                "如需在共享模式侧边栏直接查看，可运行 csw sessions merge 预览合并。"
+            )
+    shared_cfg = home / "config.toml"
+    if shared_cfg.is_file():
+        cfg_text = shared_cfg.read_text(encoding="utf-8", errors="replace")
+        has_top_notify = False
+        for line in cfg_text.splitlines():
+            s = line.lstrip()
+            if s.startswith("["):
+                break
+            if s.startswith("notify") and "=" in s:
+                has_top_notify = True
+                break
+        if has_top_notify and "__on-turn-complete" not in cfg_text:
+            global_hints.append(
+                "检测到 ~/.codex/config.toml 已配置自定义 notify（保留不覆盖）；"
+                "VS Code 内新建会话可按需手动运行 csw sessions tag --apply 补齐名称前缀。"
+            )
 
     results: List[Dict[str, object]] = []
     for name in profiles:
@@ -169,8 +198,6 @@ def run_doctor(
                 hints.append(
                     f"存在过期 app-server PID 文件（{stale_pids}）；可运行 codex-switcher daemon stop {name} 清理。"
                 )
-        else:
-            hints.append(f"独立会话目录尚未初始化（首次启动时自动创建）：{p_home}")
 
         problems += len(issues)
         results.append(
