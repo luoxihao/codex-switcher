@@ -377,6 +377,13 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(Path(info_sh["codex_home"]).resolve(), self.codex_home.resolve())
         self.assertEqual(info_sh["openai_api_key"], "")
         self.assertIn('model_provider="demo"', info_sh["args"])
+        self.assertIn("--model", info_sh["args"])
+        self.assertIn("gpt-test", info_sh["args"])
+        expected_cat = str((self.codex_home / "demo-models.json").resolve())
+        self.assertTrue(
+            any("model_catalog_json=" in a and expected_cat.replace("\\", "\\\\") in a for a in info_sh["args"]),
+            info_sh["args"],
+        )
         self.assertIn("--version", info_sh["args"])
         shared_cfg = (self.codex_home / "config.toml").read_text(encoding="utf-8")
         self.assertIn("[model_providers.demo]", shared_cfg)

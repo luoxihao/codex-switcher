@@ -192,7 +192,7 @@ def launch_profile(name: str, extra_args: List[str], codex_home: Optional[Path] 
     else:
         sync_shared_config(home)
         env["CODEX_HOME"] = str(home)
-        cmd = [codex_bin] + build_shared_cli_overrides(home, name) + args
+        cmd = [codex_bin] + build_shared_cli_overrides(home, name, extra_args=args) + args
     save_last_target(name, home)
     return _exec_or_run(
         cmd,

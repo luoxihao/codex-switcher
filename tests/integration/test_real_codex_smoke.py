@@ -331,17 +331,27 @@ class RealCodexSmokeTests(unittest.TestCase):
         primary_auth = self.codex_home / "auth.json"
         primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
 
-        # Legacy profile using model_provider = "OpenAI" + requires_openai_auth = true
+        # Legacy profile using model_provider = "OpenAI" + requires_openai_auth = true + catalog JSON
         p_file = self.codex_home / "relay5288.config.toml"
         p_file.write_text(
             'model_provider = "OpenAI"\n'
-            'model = "gpt-5.2"\n\n'
+            'model = "gpt-5.2"\n'
+            'model_catalog_json = "relay5288-models.json"\n\n'
             "[model_providers.OpenAI]\n"
             'name = "OpenAI"\n'
             f'base_url = "{self.base_url}"\n'
             'wire_api = "responses"\n'
             "requires_openai_auth = true\n"
             'experimental_bearer_token = "sk-relay-secret-123456"\n',
+            encoding="utf-8",
+        )
+        # Include a real valid catalog file (from repo assets) and run from a different cwd to catch relative-path bugs
+        sample_catalog = json.loads((REPO_ROOT / "assets" / "deepseek-models.json").read_text(encoding="utf-8"))
+        sample_model = dict(sample_catalog["models"][0])
+        sample_model["slug"] = "gpt-5.2"
+        sample_model["display_name"] = "GPT 5.2"
+        (self.codex_home / "relay5288-models.json").write_text(
+            json.dumps({"models": [sample_model]}),
             encoding="utf-8",
         )
 
@@ -361,16 +371,18 @@ class RealCodexSmokeTests(unittest.TestCase):
             }
         )
 
-        # Default v5.0 shared mode (NO --isolated): must hit local mock with Bearer key AND auto-tag session name
+        # Default v5.0 shared mode (NO --isolated), run from fake_home (cwd != CODEX_HOME)
         proc = subprocess.run(
             cli_cmd + ["relay5288", "exec", "--skip-git-repo-check", "hello shared v5"],
             env=env,
+            cwd=str(self.fake_home),
             capture_output=True,
             text=True,
             encoding="utf-8",
             timeout=60,
         )
         self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertNotIn("is deprecated for model", proc.stderr)
         self.assertTrue(primary_auth.is_file())
         self.assertTrue(
             any(

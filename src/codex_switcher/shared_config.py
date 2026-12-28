@@ -168,25 +168,30 @@ def sync_shared_config(codex_home: Path, install_notify: bool = True) -> Path:
     return cfg_path
 
 
-def build_shared_cli_overrides(codex_home: Path, name: str) -> List[str]:
-    """Build per-process `-c key=value` overrides so multiple CLI profiles run concurrently."""
+def build_shared_cli_overrides(
+    codex_home: Path,
+    name: str,
+    extra_args: Optional[List[str]] = None,
+) -> List[str]:
+    """Build per-process CLI overrides so multiple profiles run concurrently in shared CODEX_HOME."""
     p_file = get_profile_config_path(codex_home, name)
     overrides: List[str] = ["-c", f"model_provider={quote_toml_string(name)}"]
     if not p_file.is_file():
         return overrides
 
+    user_args = extra_args or []
+    user_set_model = any(
+        a in ("-m", "--model") or a.startswith("--model=") for a in user_args
+    )
     model = get_toml_string(p_file, "model").strip()
-    if model:
-        overrides.extend(["-c", f"model={quote_toml_string(model)}"])
-    review_model = get_toml_string(p_file, "review_model").strip()
-    if review_model:
-        overrides.extend(["-c", f"review_model={quote_toml_string(review_model)}"])
-    effort = get_toml_string(p_file, "model_reasoning_effort").strip()
-    if effort:
-        overrides.extend(["-c", f"model_reasoning_effort={quote_toml_string(effort)}"])
+    if model and not user_set_model:
+        overrides.extend(["--model", model])
+
     catalog_name = get_catalog_name(p_file, name)
-    if catalog_name and (codex_home / catalog_name).is_file():
-        overrides.extend(["-c", f"model_catalog_json={quote_toml_string(catalog_name)}"])
+    catalog_path = codex_home / catalog_name if catalog_name else None
+    if catalog_path is not None and catalog_path.is_file():
+        # CLI `-c model_catalog_json=...` is resolved relative to cwd by Codex, so always pass an absolute path.
+        overrides.extend(["-c", f"model_catalog_json={quote_toml_string(str(catalog_path.resolve()))}"])
     return overrides
 
 
