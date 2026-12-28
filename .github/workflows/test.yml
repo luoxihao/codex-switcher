@@ -37,7 +37,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh
+          sh -n install.sh uninstall.sh platforms/unix/install.sh platforms/unix/uninstall.sh platforms/unix/bin/codex-switcher platforms/unix/tests/run-tests.sh scripts/build-deb.sh
           sh platforms/unix/tests/run-tests.sh
 
       - name: Windows install/uninstall & unit/contract tests

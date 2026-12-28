@@ -30,6 +30,11 @@ for py_file in "$src_pkg"/*.py; do
   [ -f "$py_file" ] || continue
   install -m 0644 "$py_file" "$lib_dir/codex_switcher/$(basename "$py_file")"
 done
+skill_src="$src_pkg/skills/codex-switcher/SKILL.md"
+if [ -f "$skill_src" ]; then
+  mkdir -p "$lib_dir/codex_switcher/skills/codex-switcher"
+  install -m 0644 "$skill_src" "$lib_dir/codex_switcher/skills/codex-switcher/SKILL.md"
+fi
 echo "已安装核心模块：$lib_dir/codex_switcher"
 
 install -m 0755 "$package_dir/bin/codex-switcher" "$bin_dir/codex-switcher"
@@ -57,6 +62,12 @@ if [ -f "$repo_root/assets/deepseek-models.json" ]; then
       "$codex_home_dir/deepseek-models.json"
     echo "已安装 DeepSeek 模型来源目录：$codex_home_dir/deepseek-models.json"
   fi
+fi
+
+if [ "${CODEX_SWITCHER_NO_SKILL:-0}" != "1" ] && [ -f "$skill_src" ]; then
+  mkdir -p "$codex_home_dir/skills/codex-switcher"
+  install -m 0644 "$skill_src" "$codex_home_dir/skills/codex-switcher/SKILL.md"
+  echo "已安装配套 Skill：$codex_home_dir/skills/codex-switcher/SKILL.md"
 fi
 
 add_path=1
