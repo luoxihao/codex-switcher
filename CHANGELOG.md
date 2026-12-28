@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.0.2 — 2026-12-28
+
+### Fixed / 修复
+- **`sessions rename` 同步更新 Codex 侧边栏名称**：写入 `.jsonl.name` 的同时，同步更新对应目录下的 `state_5.sqlite`（`threads.name`，自动带 `<profile> - ` 前缀）与 `session_index.jsonl`（`thread_name`）；清除自定义名称时自动回退原始主题。
+- **`sessions remove (rm)` 同步清理 Codex 索引**：删除 `.jsonl` 时一并清理 `state_5.sqlite` 中的 `threads` 行与 `session_index.jsonl` 条目，避免侧边栏残留僵尸会话。
+- **修复 `toml_edit.py` 字符串转义与回退数组解析**：单次正则反转义避免以 `\` 结尾的 Windows 路径损坏；`quote_toml_string` 补齐 `\n`/`\r`/`\t` 转义；Python 3.8–3.10 回退解析器补齐单行数组（如 `notify = [...]`）解析。
+- **修复 Windows `daemon` PID 存活检测子串误判**：改用 `tasklist /FO CSV /NH` 精确匹配第 2 列 PID。
+- **修复 `import cc-switch` 同批导入重名覆盖**：清洗后同批出现相同 slug 时自动追加 `-2` / `-3` 后缀，去重指纹改用 `resolve_profile_key` 兼容 `env_key`。
+- **完善帮助、补全与配置排版**：`sessions` 帮助补齐 `tag|merge` 与 `--shared`/`--isolated`；补全新增 `<profile> --isolated/--shared` 与 `sessions --shared/--isolated`；共享 `config.toml` 插入 `notify` 时在节头前保留空行。
+
+---
+
 ## v5.0.1 — 2026-12-28
 
 ### Fixed / 修复
