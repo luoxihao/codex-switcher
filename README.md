@@ -4,6 +4,8 @@
 
 ## 简介
 
+- [Agent 与本地任务](docs/agent-workflows.md) 支持自由绑定 Profile、后台测试、修复与审核、独立 Git 工作区和用量报告。
+
 - **共享会话可见 + 自动前缀标识（v5.0+ 默认）**：所有供应商默认共用 `~/.codex`，在 Codex 侧边栏互相可见全部会话，并通过 Codex `notify` 回调 + 退出兜底自动将每个会话命名为 `<profile> - <原名称>`（如 `opencode - ...`、`codex-5288 - ...`、`official - ...`）；如需按目录隔离可随时传 `--isolated` 或设置 `CODEX_SWITCHER_ISOLATED_HOME=1`。
 - 按中转站当前 `/models` 列表增删 Profile 模型目录，未知模型自动生成兼容条目，`/model` 可直接切换仍受支持的模型；支持 `sync-models --all` 一键同步全部配置。
 - 提供 `create` / `edit` / `delete [--purge]` / `list [--json]` / `show [--json]`、模型同步与切换（`model`）、双协议连通性探测与自动修复（`test [--all-models] [--fix] [--json]`）、环境诊断与安全修复（`doctor [--fix] [--json]`）、后台守护进程管理（`daemon <status|stop>`）、CC Switch 只读导入（`import cc-switch`）、跨 Profile 会话管理（`sessions [--profile] [--search] [--json]` / `organize [--apply]` / `copy` / `move` / `remove` / `rename` / `stats [--json]`）、中英双语帮助、shell 补全、VS Code 集成和强制返回官方。
