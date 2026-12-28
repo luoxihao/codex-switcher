@@ -221,14 +221,18 @@ def _parse_session_file(path: Path) -> Dict:
 
 
 def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> List[Dict]:
+    from .shared_config import get_provider_to_profile_lookup
+
     cache = _load_cache(codex_home)
     new_cache: Dict[str, Dict] = {}
     cache_dirty = False
     rows: List[Dict] = []
     scan_all = profile_filter is None
+    prov_lookup = get_provider_to_profile_lookup(codex_home)
 
     for prof, sdir in session_roots(codex_home):
-        if profile_filter and prof != profile_filter:
+        # In shared mode, sessions for any profile can live inside the primary `official` root.
+        if profile_filter and prof not in (profile_filter, "official"):
             continue
         if not sdir.is_dir():
             continue
@@ -270,11 +274,20 @@ def scan_sessions(codex_home: Path, profile_filter: Optional[str] = None) -> Lis
                 cache_dirty = True
 
             new_cache[key] = meta
+            effective_prof = prof
+            if prof == "official":
+                prov_name = str(meta["provider"] or "").strip()
+                mapped = prov_lookup.get(prov_name)
+                if mapped:
+                    effective_prof = mapped
+            if profile_filter and effective_prof != profile_filter:
+                continue
             m_date = _FOLDER_DATE_RE.search(key)
             folder_date = f"{m_date.group(1)}-{m_date.group(2)}-{m_date.group(3)}" if m_date else ""
             rows.append(
                 {
-                    "profile": prof,
+                    "profile": effective_prof,
+                    "storage_profile": prof,
                     "root": sdir,
                     "path": p,
                     "sort_ts": meta["ts"] or folder_date,

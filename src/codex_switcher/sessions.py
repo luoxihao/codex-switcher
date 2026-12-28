@@ -12,6 +12,7 @@ from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
+from .session_tagger import tag_sessions
 from .sessions_store import (
     extract_session_messages,
     filter_sessions,
@@ -32,7 +33,9 @@ __all__ = [
     "find_sessions",
     "format_topic",
     "list_sessions_output",
+    "merge_sessions",
     "organize_sessions",
+    "plan_merge_sessions",
     "plan_organize_sessions",
     "print_stats",
     "read_topic",
@@ -212,7 +215,7 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
             key=lambda r: (
                 r["size"],
                 r["mtime"],
-                1 if r["profile"] != "official" else 0,
+                1 if r.get("storage_profile", r["profile"]) != "official" else 0,
             ),
             reverse=True,
         )
@@ -222,10 +225,10 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
             dedup_actions.append(
                 {
                     "sid": sid,
-                    "remove_profile": dup["profile"],
+                    "remove_profile": dup.get("storage_profile", dup["profile"]),
                     "remove_path": str(dup["path"]),
                     "remove_size": dup["size"],
-                    "keep_profile": keeper["profile"],
+                    "keep_profile": keeper.get("storage_profile", keeper["profile"]),
                     "keep_path": str(keeper["path"]),
                     "keep_size": keeper["size"],
                     "topic": keeper["topic"],
@@ -234,7 +237,7 @@ def plan_organize_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
 
     move_actions: List[Dict] = []
     for r in sorted(rows, key=lambda x: x["sort_ts"]):
-        if r["path"] not in surviving_paths or r["profile"] != "official":
+        if r["path"] not in surviving_paths or r.get("storage_profile", r["profile"]) != "official":
             continue
         prov = r["provider"]
         if not prov or prov in ("openai", "official"):
@@ -301,7 +304,7 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
     for m in moves:
         if not Path(m["path"]).is_file():
             continue
-        transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json, profile_filter="official")
+        transfer_session("move", m["sid"], m["to_profile"], home, quiet=as_json)
         moved_count += 1
 
     if as_json:
@@ -320,6 +323,214 @@ def organize_sessions(apply: bool = False, as_json: bool = False, codex_home: Op
         print("没有需要整理的会话。")
     else:
         print(f"整理完成：去重 {removed_count} 个，归位 {moved_count} 个。")
+    return 0
+
+
+def _rewrite_session_provider(src_path: Path, dst_path: Path, target_provider: str) -> None:
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    rewritten = False
+    out_lines: List[str] = []
+    with src_path.open(encoding="utf-8", errors="replace") as fin:
+        for line in fin:
+            if not rewritten:
+                try:
+                    d = json.loads(line)
+                    if isinstance(d, dict) and d.get("type") == "session_meta" and isinstance(d.get("payload"), dict):
+                        d["payload"]["model_provider"] = target_provider
+                        out_lines.append(json.dumps(d, ensure_ascii=False) + "\n")
+                        rewritten = True
+                        continue
+                except Exception:
+                    pass
+            out_lines.append(line)
+    write_text_atomic(dst_path, "".join(out_lines), mode=0o600)
+
+
+def _update_state_db_provider(state_db: Path, sid: str, target_provider: str) -> None:
+    if not state_db.is_file():
+        return
+    try:
+        with sqlite3.connect(str(state_db), timeout=5) as conn:
+            conn.execute(
+                "UPDATE threads SET model_provider = ? WHERE id = ?",
+                (target_provider, sid),
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def plan_merge_sessions(codex_home: Path) -> Dict[str, List[Dict]]:
+    """Plan merging isolated `profiles/*/sessions/` back into primary `~/.codex/sessions/`."""
+    rows = scan_sessions(codex_home)
+    primary_by_sid: Dict[str, Dict] = {}
+    isolated_rows: List[Dict] = []
+
+    for r in rows:
+        storage = str(r.get("storage_profile", r["profile"]))
+        if storage == "official":
+            cur = primary_by_sid.get(r["sid"])
+            if cur is None or (r["size"], r["mtime"]) > (cur["size"], cur["mtime"]):
+                primary_by_sid[r["sid"]] = r
+        elif not storage.startswith("vscode:"):
+            isolated_rows.append(r)
+
+    merge_actions: List[Dict] = []
+    dedup_actions: List[Dict] = []
+    seen_best_isolated: Dict[str, Dict] = {}
+
+    for r in sorted(isolated_rows, key=lambda x: (x["size"], x["mtime"]), reverse=True):
+        sid = str(r["sid"])
+        storage = str(r.get("storage_profile", r["profile"]))
+        if sid in seen_best_isolated:
+            keeper = seen_best_isolated[sid]
+            dedup_actions.append(
+                {
+                    "sid": sid,
+                    "remove_profile": storage,
+                    "remove_path": str(r["path"]),
+                    "remove_size": r["size"],
+                    "keep_profile": str(keeper.get("storage_profile", keeper["profile"])),
+                    "keep_size": keeper["size"],
+                    "topic": r["topic"],
+                }
+            )
+            continue
+        seen_best_isolated[sid] = r
+        primary = primary_by_sid.get(sid)
+        if primary is not None:
+            if (primary["size"], primary["mtime"]) >= (r["size"], r["mtime"]):
+                dedup_actions.append(
+                    {
+                        "sid": sid,
+                        "remove_profile": storage,
+                        "remove_path": str(r["path"]),
+                        "remove_size": r["size"],
+                        "keep_profile": "shared",
+                        "keep_size": primary["size"],
+                        "topic": r["topic"],
+                    }
+                )
+                continue
+            merge_actions.append(
+                {
+                    "sid": sid,
+                    "from_profile": storage,
+                    "src_root": str(r["root"]),
+                    "src_path": str(r["path"]),
+                    "replace_path": str(primary["path"]),
+                    "size": r["size"],
+                    "topic": r["topic"],
+                    "action": "replace",
+                }
+            )
+        else:
+            merge_actions.append(
+                {
+                    "sid": sid,
+                    "from_profile": storage,
+                    "src_root": str(r["root"]),
+                    "src_path": str(r["path"]),
+                    "replace_path": "",
+                    "size": r["size"],
+                    "topic": r["topic"],
+                    "action": "merge",
+                }
+            )
+
+    return {"merge": merge_actions, "dedup": dedup_actions}
+
+
+def merge_sessions(apply: bool = False, as_json: bool = False, codex_home: Optional[Path] = None) -> int:
+    """Preview or merge isolated `profiles/*/sessions/` into shared `~/.codex/sessions/`."""
+    home = codex_home or get_codex_home()
+    plan = plan_merge_sessions(home)
+    merges = plan["merge"]
+    dedup = plan["dedup"]
+
+    if not apply:
+        if as_json:
+            print(json.dumps({"applied": False, "merge": merges, "dedup": dedup}, ensure_ascii=False, indent=2))
+            return 0
+        if not merges and not dedup:
+            print("没有需要合并到共享目录的隔离会话。")
+            return 0
+        print("== 合并预览模式（不会修改任何文件，加 --apply 才会执行）==")
+        if merges:
+            print(f"计划合并 {len(merges)} 个隔离会话到共享目录 {home / 'sessions'}：")
+            for m in merges:
+                tag = "覆盖较旧副本" if m["action"] == "replace" else "合并"
+                print(f"  [{tag}] {m['sid'][:8]}  profiles/{m['from_profile']} -> shared (provider={m['from_profile']})  {m['topic']}")
+        if dedup:
+            print(f"计划清理 {len(dedup)} 个较小的隔离重复副本：")
+            for d in dedup:
+                print(
+                    f"  [去重] {d['sid'][:8]}  删除 profiles/{d['remove_profile']} ({d['remove_size'] // 1024}KB)"
+                    f"  保留 {d['keep_profile']} ({d['keep_size'] // 1024}KB)"
+                )
+        print("\n确认无误后执行：csw sessions merge --apply")
+        return 0
+
+    merged_count = 0
+    removed_dups = 0
+    dst_root = home / "sessions"
+    main_db = home / "state_5.sqlite"
+
+    for m in merges:
+        src_path = Path(m["src_path"])
+        if not src_path.is_file():
+            continue
+        target_provider = str(m["from_profile"])
+        if m["replace_path"]:
+            dst_path = Path(m["replace_path"])
+        else:
+            rel = os.path.relpath(str(src_path), str(m["src_root"]))
+            dst_path = dst_root / rel
+        _rewrite_session_provider(src_path, dst_path, target_provider)
+        _update_state_db_provider(main_db, str(m["sid"]), target_provider)
+
+        src_name = src_path.with_name(src_path.name + ".name")
+        dst_name = dst_path.with_name(dst_path.name + ".name")
+        if src_name.is_file():
+            shutil.copy2(str(src_name), str(dst_name))
+            if os.name != "nt":
+                os.chmod(dst_name, 0o600)
+            src_name.unlink()
+        src_path.unlink()
+        merged_count += 1
+        if not as_json:
+            print(f"[已合并] {m['sid'][:8]}  profiles/{m['from_profile']} -> shared (provider={target_provider})")
+
+    for d in dedup:
+        rm_path = Path(d["remove_path"])
+        if rm_path.is_file():
+            rm_path.unlink()
+            nf = rm_path.with_name(rm_path.name + ".name")
+            if nf.is_file():
+                nf.unlink()
+            removed_dups += 1
+            if not as_json:
+                print(f"[已去重] {d['sid'][:8]}（删除 profiles/{d['remove_profile']}，保留 {d['keep_profile']}）")
+
+    # Apply `<profile> - <name>` prefixes after merging
+    tag_sessions(codex_home=home, apply=True, quiet=True)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "applied": True,
+                    "merged_sessions": merged_count,
+                    "removed_duplicates": removed_dups,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif merged_count == 0 and removed_dups == 0:
+        print("没有需要合并的隔离会话。")
+    else:
+        print(f"合并完成：合并 {merged_count} 个，清理重复 {removed_dups} 个，并已同步会话名称前缀。")
     return 0
 
 
@@ -434,15 +645,19 @@ def resume_session(
         row = resolve_session(home, query, profile_filter=norm_prof)
 
     prof = str(row["profile"])
+    storage = str(row.get("storage_profile", prof))
     full_sid = str(row["sid"])
-    if prof.startswith("vscode:"):
+    if prof.startswith("vscode:") or storage.startswith("vscode:"):
         raise SwitcherError(
-            f"会话 {full_sid} 位于旧版 {prof} 目录，请先用 codex-switcher sessions move 迁移到目标 profile。"
+            f"会话 {full_sid} 位于旧版 {storage} 目录，请先用 codex-switcher sessions move 迁移到目标 profile。"
         )
     print(f"正在恢复会话 {full_sid}（Profile：{prof}）...")
     resume_args = ["resume", full_sid] + list(extra_args or [])
     if prof == "official":
         return launch_official(resume_args, home)
+    if storage != "official":
+        # Legacy isolated session: automatically pass --isolated so Codex locates it under profiles/<name>
+        return launch_profile(prof, ["--isolated"] + resume_args, home)
     return launch_profile(prof, resume_args, home)
 
 
@@ -511,7 +726,7 @@ def transfer_session(
     validate_name(dest, "目标 profile 名称")
     home = codex_home or get_codex_home()
     row = resolve_session(home, sid, profile_filter=_normalize_profile_filter(profile_filter))
-    src_prof = str(row["profile"])
+    src_prof = str(row.get("storage_profile", row["profile"]))
     src_root = Path(row["root"])
     src_path = Path(row["path"])
     full_sid = str(row["sid"])
