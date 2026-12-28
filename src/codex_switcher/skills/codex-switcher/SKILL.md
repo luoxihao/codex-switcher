@@ -53,7 +53,12 @@ When the user asks to set up, design, or configure `csw` agents/workflows for a 
      - **2+ providers** additionally enable cross-provider `fallback` (auto-switch on `quota`/`429`/`503`) and cross-provider `auditor` review.
    - Present:
      1. A concise list of discovered profiles, their available models, and each model's supported `reasoning_effort` values.
-     2. A **concrete draft recommendation table** for THIS repo showing proposed role names, `profile`, specific `model`, `reasoning_effort`, `read`/`write` paths, `fallback`/`budget`, and proposed workflow(s) (e.g., `dev`, `quick`, `verify`).
+     2. A **concrete draft recommendation table** for THIS repo showing proposed role names, `profile`, specific `model`, `reasoning_effort`, `read`/`write` paths, and `fallback`/`budget`.
+     3. A **plain-language explanation of every proposed workflow** (e.g., `verify`, `quick`, `dev`) covering four things for each:
+        - **What it does** (the exact step sequence and whether auto-repair runs on failure);
+        - **When to use it** (e.g., after Main Agent edits / small bugfix / full new feature);
+        - **Cost & speed expectation** (0 tokens vs 1 model + local test vs full multi-role loop);
+        - **How to pick & trigger it from the Main Agent** (show 1 concrete natural-language sentence the user can say to the Main Agent, plus note that the Main Agent can also recommend/pick the right workflow automatically and always waits for user confirmation before `apply`).
 
 3. **Wait for explicit user confirmation or adjustments (NEVER write configs before approval)**:
    - Ask the user to approve or tweak any row in 1 short round:
