@@ -28,34 +28,39 @@ When the user asks to set up, design, or configure `csw` agents/workflows for a 
 
 1. **Inspect the project & local state first (silently)**:
    - Run `csw list --json`, `csw agent list --project`, and `csw workflow list --project`.
+   - For every configured profile returned by `csw list --json`, run `csw show <profile> --json` and inspect its `catalog_path` (e.g. `*-models.json`) to discover available `models` and each model's `supported_reasoning_levels` (never print raw API keys).
    - Inspect the repo's structure (single-package vs frontend/backend/monorepo, source dirs, test dirs) and local verification commands (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Makefile`, `tests/`).
    - Never ask the user for facts you can read directly.
 
-2. **Recommend a project-tailored role & workflow plan**:
+2. **Recommend a project-tailored role & workflow plan (DO NOT write configs yet)**:
    - Role names and step counts are **100% customizable** (any names, any number of steps in `workflow.steps`), subject to two rules: all writing roles must precede check/review steps when `repair` is set, and `review: true` roles must be read-only covering all writable paths.
    - Tailor your recommendation to the actual repo using this sizing guide:
      - **Lightweight / small repo (2 roles — 1 model + 1 local check)**:
-       - `developer` (`codex`, writes source) + `unit` (`shell`, 0 tokens)
-       - Workflow `quick`: `developer → unit` (`repair: developer`)
+       - `coder` (`codex`, writes source) + `unit` (`shell`, 0 tokens)
+       - Workflow `quick`: `coder → unit` (`repair: coder`)
      - **Standard project (recommended default, 3–4 roles — 2–3 models + 1+ local checks)**:
-       - `developer` (`codex`, writes source; add a same-permission `developer-backup` as `fallback` when ≥2 providers exist)
+       - `coder` (`codex`, writes source; add a same-permission `coder-backup` as `fallback` using another provider or another model family)
        - `test-writer` *(optional, `codex` + `--create-only`, adds new test files only; locked after creation so tests cannot be weakened)*
        - `unit` / `lint` (`shell`, 0 tokens; freely split multiple deterministic local checks)
        - `auditor` (`codex`, read-only `read: ["*"]`, `review: true`)
-       - Workflow `dev`: `developer → [test-writer] → [lint] → unit → auditor` (`repair: developer`)
+       - Workflow `dev`: `coder → [test-writer] → [lint] → unit → auditor` (`repair: coder`)
      - **Multi-module / full-stack repo (4–5 active roles max)**:
        - Only split writers when directory permissions need hard isolation (e.g., `backend-dev` on `server/*` + `frontend-dev` on `web/*`, or `docs-writer` on `docs/*`). Keep `repair` aligned with the primary code scope (or create separate per-module workflows like `dev-api` / `dev-web`).
      - **Avoid over-splitting (>5 LLM roles)**: Every LLM step starts a fresh `--ephemeral` session (repeating context tokens and latency). Put deterministic checks (lint/typecheck/build/test) into zero-token `shell` roles rather than extra LLM roles.
-   - Clarify provider requirements upfront:
+   - Clarify provider & model options upfront:
      - **Local `shell` checks need 0 providers** (0 tokens).
-     - **1 provider is enough** for full `developer` + local checks + auto-repair (+ optional `test-writer`/`auditor` sharing one profile, optionally with different `model`/`reasoning_effort`).
-     - **2+ providers** unlock `fallback` (auto-switch on `quota`/`429`/`503`) and cross-provider `auditor` review.
-   - Present a **concrete draft table** for THIS repo (proposed role names, executor/profile, read/write paths, and proposed workflow(s) — e.g., `dev`, plus optional `quick` / `verify`).
+     - **1 provider is enough** for full `coder` + local checks + auto-repair (+ optional `test-writer`/`auditor` sharing one profile, choosing distinct `model` and `reasoning_effort` values from its catalog).
+     - **2+ providers** additionally enable cross-provider `fallback` (auto-switch on `quota`/`429`/`503`) and cross-provider `auditor` review.
+   - Present:
+     1. A concise list of discovered profiles, their available models, and each model's supported `reasoning_effort` values.
+     2. A **concrete draft recommendation table** for THIS repo showing proposed role names, `profile`, specific `model`, `reasoning_effort`, `read`/`write` paths, `fallback`/`budget`, and proposed workflow(s) (e.g., `dev`, `quick`, `verify`).
 
-3. **Confirm in 1 short round (2–3 questions max, skipping anything already decided)**:
-   - Does the proposed role list and workflow set fit (e.g., keep/drop `test-writer` or `auditor`, split modules, add a `quick` workflow)?
-   - Confirm profile bindings from the discovered list (primary, optional `fallback`, optional `auditor` profile, optional `budget`).
-   - Confirm writable paths and `--project` scope (recommended default).
+3. **Wait for explicit user confirmation or adjustments (NEVER write configs before approval)**:
+   - Ask the user to approve or tweak any row in 1 short round:
+     - Role set & workflows (keep/drop `test-writer`, `auditor`, `coder-backup`, or add/rename roles).
+     - Per-role `profile`, `model`, and `reasoning_effort` (must be valid for the selected model).
+     - Writable paths, optional `budget`, and `--project` scope (recommended default).
+   - **Hard rule**: Do NOT execute `csw agent add/edit` or `csw workflow add/edit` until the user explicitly confirms the final plan (or asks you to proceed with your recommendation).
 
 4. **Build, verify offline, and hand off ready-to-use workflows**:
    - Create/update all confirmed roles (`csw agent add/edit --project`) and workflows (`csw workflow add/edit --project`) immediately once confirmed.
