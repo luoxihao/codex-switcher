@@ -20,6 +20,40 @@ Use this skill to configure and operate `codex-switcher` (`csw`) — especially 
 4. **Never auto-apply without user confirmation**: After a task passes, always inspect and show the user `csw task report <id>` and `csw task diff <id>`, and ask for explicit approval before running `csw task apply <id>`.
 5. **Validate offline before spending tokens**: Always run `csw agent test <name>`, `csw workflow test <name> [--project]`, and `csw task run --workflow <name> --dry-run` before launching real model tasks.
 
+## Conversational Setup & Onboarding Flow
+
+When the user asks to set up, configure, or try `csw` agents/workflows without specifying every detail, guide them through a short, structured conversation instead of dumping raw commands or guessing silently:
+
+1. **Inspect locally first (silently)**:
+   - Run `csw list --json`, `csw agent list --project`, and `csw workflow list --project`.
+   - Inspect the repo's top-level directories and test command (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Makefile`, `tests/`).
+   - Never ask the user for facts you can read directly.
+
+2. **Summarize what you found & clarify provider count**:
+   - Report discovered profiles (plus `official`) and detected test command in 2–3 lines.
+   - Make provider needs clear upfront:
+     - **Local test steps (`shell`) need 0 providers** (run locally, 0 tokens).
+     - **1 provider is enough** for `developer` + local tests + auto-repair (multiple roles may share one profile, optionally with different models or `reasoning_effort`).
+     - **2+ providers** additionally enable `fallback` (automatic switch on `quota` / `429` / `503`) and cross-provider read-only `auditor` review.
+
+3. **Ask 2–3 concise questions with recommended defaults** (skip anything the user already specified):
+   - **Workflow mode**:
+     1. Pure local verification (`shell` checks only, 0 tokens)
+     2. Dev + Test + Auto-Repair (`developer` → local `unit`, auto-fix on failure)
+     3. Full loop: Dev + Test + Read-Only Audit (`developer` → `unit` → `auditor`, plus optional `--create-only` `test-writer`)
+   - **Provider bindings & guardrails**: Propose concrete profile assignments from the discovered list (e.g., primary profile, optional `fallback` profile when ≥2 providers exist, optional `budget` token cap).
+   - **Writable scope**: Propose detected source globs (e.g., `src/*`) and confirm `--project` scope (recommended default).
+
+4. **Apply, verify offline, and hand off cleanly**:
+   - Create roles and workflow non-interactively via `csw agent add` / `csw workflow add`.
+   - Run `csw workflow test <name> --project` and `csw task run --workflow <name> --dry-run`.
+   - Reply with a concise summary table (role, profile/executor, read/write scope, fallback/budget) and 1–2 concrete example prompts the user can immediately say to run their first test task.
+
+5. **After every task run**:
+   - For `--background` runs, report the 12-char task ID clearly.
+   - When a task completes, summarize `status`, repair `rounds`, modified files, token usage/estimated cost, and key findings from `csw task report <id>` + `csw task diff <id>`.
+   - Always ask for explicit user confirmation before running `csw task apply <id>` and `csw task clean <id> --yes`.
+
 ## Configuring Roles (`csw agent`)
 
 Configurations are stored locally under `~/.codex/csw-tasks/` (never inside the repo). Pass `--project` for project-scoped roles/workflows; project entries override global ones with the same name.
