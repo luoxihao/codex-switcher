@@ -22,32 +22,47 @@ Use this skill to configure and operate `codex-switcher` (`csw`) — especially 
 
 ## Conversational Setup & Onboarding Flow
 
-When the user asks to set up, configure, or try `csw` agents/workflows without specifying every detail, guide them through a short, structured conversation instead of dumping raw commands or guessing silently:
+When the user asks to set up, design, or configure `csw` agents/workflows for a project, guide them through a short, project-aware conversation and build the roles and workflows right in that conversation:
 
-1. **Inspect locally first (silently)**:
+1. **Inspect the project & local state first (silently)**:
    - Run `csw list --json`, `csw agent list --project`, and `csw workflow list --project`.
-   - Inspect the repo's top-level directories and test command (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Makefile`, `tests/`).
+   - Inspect the repo's structure (single-package vs frontend/backend/monorepo, source dirs, test dirs) and local verification commands (`pyproject.toml`, `package.json`, `go.mod`, `Cargo.toml`, `Makefile`, `tests/`).
    - Never ask the user for facts you can read directly.
 
-2. **Summarize what you found & clarify provider count**:
-   - Report discovered profiles (plus `official`) and detected test command in 2–3 lines.
-   - Make provider needs clear upfront:
-     - **Local test steps (`shell`) need 0 providers** (run locally, 0 tokens).
-     - **1 provider is enough** for `developer` + local tests + auto-repair (multiple roles may share one profile, optionally with different models or `reasoning_effort`).
-     - **2+ providers** additionally enable `fallback` (automatic switch on `quota` / `429` / `503`) and cross-provider read-only `auditor` review.
+2. **Recommend a project-tailored role & workflow plan**:
+   - Role names and step counts are **100% customizable** (any names, any number of steps in `workflow.steps`), subject to two rules: all writing roles must precede check/review steps when `repair` is set, and `review: true` roles must be read-only covering all writable paths.
+   - Tailor your recommendation to the actual repo using this sizing guide:
+     - **Lightweight / small repo (2 roles — 1 model + 1 local check)**:
+       - `developer` (`codex`, writes source) + `unit` (`shell`, 0 tokens)
+       - Workflow `quick`: `developer → unit` (`repair: developer`)
+     - **Standard project (recommended default, 3–4 roles — 2–3 models + 1+ local checks)**:
+       - `developer` (`codex`, writes source; add a same-permission `developer-backup` as `fallback` when ≥2 providers exist)
+       - `test-writer` *(optional, `codex` + `--create-only`, adds new test files only; locked after creation so tests cannot be weakened)*
+       - `unit` / `lint` (`shell`, 0 tokens; freely split multiple deterministic local checks)
+       - `auditor` (`codex`, read-only `read: ["*"]`, `review: true`)
+       - Workflow `dev`: `developer → [test-writer] → [lint] → unit → auditor` (`repair: developer`)
+     - **Multi-module / full-stack repo (4–5 active roles max)**:
+       - Only split writers when directory permissions need hard isolation (e.g., `backend-dev` on `server/*` + `frontend-dev` on `web/*`, or `docs-writer` on `docs/*`). Keep `repair` aligned with the primary code scope (or create separate per-module workflows like `dev-api` / `dev-web`).
+     - **Avoid over-splitting (>5 LLM roles)**: Every LLM step starts a fresh `--ephemeral` session (repeating context tokens and latency). Put deterministic checks (lint/typecheck/build/test) into zero-token `shell` roles rather than extra LLM roles.
+   - Clarify provider requirements upfront:
+     - **Local `shell` checks need 0 providers** (0 tokens).
+     - **1 provider is enough** for full `developer` + local checks + auto-repair (+ optional `test-writer`/`auditor` sharing one profile, optionally with different `model`/`reasoning_effort`).
+     - **2+ providers** unlock `fallback` (auto-switch on `quota`/`429`/`503`) and cross-provider `auditor` review.
+   - Present a **concrete draft table** for THIS repo (proposed role names, executor/profile, read/write paths, and proposed workflow(s) — e.g., `dev`, plus optional `quick` / `verify`).
 
-3. **Ask 2–3 concise questions with recommended defaults** (skip anything the user already specified):
-   - **Workflow mode**:
-     1. Pure local verification (`shell` checks only, 0 tokens)
-     2. Dev + Test + Auto-Repair (`developer` → local `unit`, auto-fix on failure)
-     3. Full loop: Dev + Test + Read-Only Audit (`developer` → `unit` → `auditor`, plus optional `--create-only` `test-writer`)
-   - **Provider bindings & guardrails**: Propose concrete profile assignments from the discovered list (e.g., primary profile, optional `fallback` profile when ≥2 providers exist, optional `budget` token cap).
-   - **Writable scope**: Propose detected source globs (e.g., `src/*`) and confirm `--project` scope (recommended default).
+3. **Confirm in 1 short round (2–3 questions max, skipping anything already decided)**:
+   - Does the proposed role list and workflow set fit (e.g., keep/drop `test-writer` or `auditor`, split modules, add a `quick` workflow)?
+   - Confirm profile bindings from the discovered list (primary, optional `fallback`, optional `auditor` profile, optional `budget`).
+   - Confirm writable paths and `--project` scope (recommended default).
 
-4. **Apply, verify offline, and hand off cleanly**:
-   - Create roles and workflow non-interactively via `csw agent add` / `csw workflow add`.
-   - Run `csw workflow test <name> --project` and `csw task run --workflow <name> --dry-run`.
-   - Reply with a concise summary table (role, profile/executor, read/write scope, fallback/budget) and 1–2 concrete example prompts the user can immediately say to run their first test task.
+4. **Build, verify offline, and hand off ready-to-use workflows**:
+   - Create/update all confirmed roles (`csw agent add/edit --project`) and workflows (`csw workflow add/edit --project`) immediately once confirmed.
+   - Run `csw workflow test <name> --project` and `csw task run --workflow <name> --dry-run` for each workflow created.
+   - Reply with a concise final table of created roles & workflows, plus ready-to-use invocation examples:
+     - Full workflow: `csw task run --workflow dev [--background] '<goal>'`
+     - Quick workflow (if created): `csw task run --workflow quick '<small fix>'`
+     - Single role only: `csw task run --agent <role> '<goal>'`
+     - Temporary provider swap: `csw task run --workflow dev --bind <role>=<profile> '<goal>'`
 
 5. **After every task run**:
    - For `--background` runs, report the 12-char task ID clearly.
