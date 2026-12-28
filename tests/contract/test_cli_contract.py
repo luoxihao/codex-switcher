@@ -370,7 +370,21 @@ class CliContractTests(unittest.TestCase):
         (self.codex_home / "skills" / "sample").mkdir(parents=True)
         (self.codex_home / "AGENTS.md").write_text("# rules\n", encoding="utf-8")
 
-        r = self.run_cli("demo", "--version", env_extra={"OPENAI_API_KEY": "should-be-cleared"})
+        # v5.0+: default mode is SHARED primary CODEX_HOME with per-process `-c` overrides
+        r_sh = self.run_cli("demo", "--version", env_extra={"OPENAI_API_KEY": "should-be-cleared"})
+        self.assertEqual(r_sh.returncode, 0, r_sh.stderr + r_sh.stdout)
+        info_sh = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_sh["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertEqual(info_sh["openai_api_key"], "")
+        self.assertIn('model_provider="demo"', info_sh["args"])
+        self.assertIn("--version", info_sh["args"])
+        shared_cfg = (self.codex_home / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("[model_providers.demo]", shared_cfg)
+        self.assertIn("requires_openai_auth = false", shared_cfg)
+        self.assertIn("__on-turn-complete", shared_cfg)
+
+        # --isolated mode uses isolated profile CODEX_HOME and removes stale auth.json symlink
+        r = self.run_cli("demo", "--isolated", "--version", env_extra={"OPENAI_API_KEY": "should-be-cleared"})
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         info = json.loads(self.log_file.read_text(encoding="utf-8"))
         expected_home = self.codex_home / "profiles" / "demo"
@@ -385,7 +399,7 @@ class CliContractTests(unittest.TestCase):
         stale_auth = expected_home / "auth.json"
         if os.name != "nt" and not stale_auth.exists():
             os.symlink(str(self.codex_home / "auth.json"), str(stale_auth))
-        self.run_cli("demo", "--version")
+        self.run_cli("demo", "--isolated", "--version")
         self.assertFalse(stale_auth.exists())
         self.assertTrue((self.codex_home / "auth.json").is_file())
 
@@ -393,16 +407,16 @@ class CliContractTests(unittest.TestCase):
         cfg_file = expected_home / "config.toml"
         with cfg_file.open("a", encoding="utf-8") as f:
             f.write('\n[projects."/tmp/kept"]\ntrust_level = "trusted"\n')
-        r2 = self.run_cli("demo", "--version")
+        r2 = self.run_cli("demo", "--isolated", "--version")
         self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
         self.assertIn('[projects."/tmp/kept"]', cfg_file.read_text(encoding="utf-8"))
 
-        # --shared mode falls back to primary CODEX_HOME with --profile
-        r_sh = self.run_cli("demo", "--shared", "--version")
-        self.assertEqual(r_sh.returncode, 0, r_sh.stderr + r_sh.stdout)
-        info_sh = json.loads(self.log_file.read_text(encoding="utf-8"))
-        self.assertEqual(Path(info_sh["codex_home"]).resolve(), self.codex_home.resolve())
-        self.assertEqual(info_sh["args"], ["--profile", "demo", "--version"])
+        # --shared flag remains accepted as explicit shared mode
+        r_sh2 = self.run_cli("demo", "--shared", "--version")
+        self.assertEqual(r_sh2.returncode, 0, r_sh2.stderr + r_sh2.stdout)
+        info_sh2 = json.loads(self.log_file.read_text(encoding="utf-8"))
+        self.assertEqual(Path(info_sh2["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertIn('model_provider="demo"', info_sh2["args"])
 
         # official proxy config applies ONLY to official, existing env takes precedence
         proxy_dir = self.xdg_config / "codex-switcher"
@@ -657,7 +671,7 @@ class CliContractTests(unittest.TestCase):
         r_pt = self.run_cli("demo", "--help")
         self.assertEqual(r_pt.returncode, 0, r_pt.stderr)
         info = json.loads(self.log_file.read_text(encoding="utf-8"))
-        self.assertEqual(info["args"], ["--help"])
+        self.assertIn("--help", info["args"])
 
     def test_openai_provider_conflict_doctor_hint_and_move_isolation(self):
         import sqlite3
@@ -886,17 +900,19 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(Path(info_rl["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
         self.assertEqual(info_rl["args"], ["resume", sid_new])
 
-        # 4) `last` and `-` relaunch last used target (alpha) and pass through Codex args
+        # 4) `last` and `-` relaunch last used target (alpha) in default shared mode and pass through Codex args
         r_last = self.run_cli("last", "--version")
         self.assertEqual(r_last.returncode, 0, r_last.stderr + r_last.stdout)
         info_last = json.loads(self.log_file.read_text(encoding="utf-8"))
-        self.assertEqual(Path(info_last["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
-        self.assertEqual(info_last["args"], ["--version"])
+        self.assertEqual(Path(info_last["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertIn('model_provider="alpha"', info_last["args"])
+        self.assertIn("--version", info_last["args"])
 
         r_dash = self.run_cli("-", "exec", "hi")
         self.assertEqual(r_dash.returncode, 0, r_dash.stderr + r_dash.stdout)
         info_dash = json.loads(self.log_file.read_text(encoding="utf-8"))
-        self.assertEqual(info_dash["args"], ["exec", "hi"])
+        self.assertIn("exec", info_dash["args"])
+        self.assertIn("hi", info_dash["args"])
 
         # 5) No-args interactive picker shows official + profiles, Enter launches last (alpha), 'q' cancels
         r_pick_q = self.run_cli(input_text="q\n")
@@ -908,7 +924,8 @@ class CliContractTests(unittest.TestCase):
         r_pick_enter = self.run_cli(input_text="\n")
         self.assertEqual(r_pick_enter.returncode, 0, r_pick_enter.stderr + r_pick_enter.stdout)
         info_pe = json.loads(self.log_file.read_text(encoding="utf-8"))
-        self.assertEqual(Path(info_pe["codex_home"]).resolve(), (self.codex_home / "profiles" / "alpha").resolve())
+        self.assertEqual(Path(info_pe["codex_home"]).resolve(), self.codex_home.resolve())
+        self.assertIn('model_provider="alpha"', info_pe["args"])
 
         # 6) sessions show previews response_item conversations (skipping <environment_context>) & honors --limit / --json
         sid_ri = "01a2c999-1111-2222-3333-444455556666"
@@ -958,6 +975,77 @@ class CliContractTests(unittest.TestCase):
             (("sessions", "s"), "show"),
             (("sessions", "r"), "resume"),
             (("sessions", "resume", "--l"), "--last"),
+        ]:
+            rc = self.run_cli("__complete", *cargs)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn(expected, rc.stdout)
+
+    def test_v50_sessions_tag_merge_and_notify_callback(self):
+        import sqlite3
+
+        self.write_profile("opencode")
+        sid_iso = "01a2e001-1111-2222-3333-444455556666"
+        sid_off = "01a2e002-1111-2222-3333-444455556666"
+        iso_file = self.write_session(self.codex_home / "profiles" / "opencode", sid_iso, provider="opencode", topic="隔离会话")
+        self.write_session(self.codex_home, sid_off, provider="openai", topic="官方会话")
+
+        db = self.codex_home / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.executemany(
+                "INSERT INTO threads VALUES (?, ?, ?, ?)",
+                [
+                    (sid_iso, "opencode", "隔离会话", "隔离测试名称"),
+                    (sid_off, "openai", "官方会话", "官方测试名称"),
+                ],
+            )
+            conn.commit()
+
+        # 1) sessions merge dry-run does not touch disk
+        r_mdry = self.run_cli("sessions", "merge", "--json")
+        self.assertEqual(r_mdry.returncode, 0, r_mdry.stderr)
+        self.assertFalse(json.loads(r_mdry.stdout)["applied"])
+        self.assertTrue(iso_file.exists())
+
+        # 2) sessions merge --apply moves isolated session into primary and tags names
+        r_mapp = self.run_cli("sessions", "merge", "--apply", "--json")
+        self.assertEqual(r_mapp.returncode, 0, r_mapp.stderr + r_mapp.stdout)
+        self.assertEqual(json.loads(r_mapp.stdout)["merged_sessions"], 1)
+        self.assertFalse(iso_file.exists())
+        merged_file = self.codex_home / "sessions" / "2026" / "08" / "24" / iso_file.name
+        self.assertTrue(merged_file.is_file())
+
+        with sqlite3.connect(str(db)) as conn:
+            names = dict(conn.execute("SELECT id, name FROM threads").fetchall())
+        self.assertEqual(names[sid_iso], "opencode - 隔离测试名称")
+        self.assertEqual(names[sid_off], "official - 官方测试名称")
+
+        # 3) sessions tag --strip --apply strips prefixes, then __on-turn-complete re-tags single session
+        r_strip = self.run_cli("sessions", "tag", "--strip", "--apply", "--json")
+        self.assertEqual(r_strip.returncode, 0, r_strip.stderr)
+        self.assertEqual(json.loads(r_strip.stdout)["count"], 2)
+
+        r_cb = self.run_cli("__on-turn-complete", json.dumps({"type": "agent-turn-complete", "thread-id": sid_iso}))
+        self.assertEqual(r_cb.returncode, 0, r_cb.stderr)
+        with sqlite3.connect(str(db)) as conn:
+            names2 = dict(conn.execute("SELECT id, name FROM threads").fetchall())
+        self.assertEqual(names2[sid_iso], "opencode - 隔离测试名称")
+        self.assertEqual(names2[sid_off], "官方测试名称")
+
+        # 4) Bilingual help & completions for tag & merge
+        for hargs, needle in [
+            (("sessions", "tag", "--help"), "--strip"),
+            (("sessions", "merge", "--help"), "--apply"),
+        ]:
+            rh = self.run_cli(*hargs)
+            self.assertEqual(rh.returncode, 0, f"{hargs}: {rh.stderr}")
+            self.assertIn("用法 / Usage", rh.stdout)
+            self.assertIn(needle, rh.stdout)
+
+        for cargs, expected in [
+            (("sessions", "t"), "tag"),
+            (("sessions", "m"), "merge"),
+            (("sessions", "tag", "--s"), "--strip"),
         ]:
             rc = self.run_cli("__complete", *cargs)
             self.assertEqual(rc.returncode, 0)

@@ -341,6 +341,8 @@ class CoreLogicTests(unittest.TestCase):
         for nested in (
             ["sessions", "show"],
             ["sessions", "resume"],
+            ["sessions", "tag"],
+            ["sessions", "merge"],
             ["sessions", "organize"],
             ["sessions", "copy"],
             ["sessions", "move"],
@@ -730,6 +732,159 @@ class V44FeatureTests(unittest.TestCase):
                 {"role": "assistant", "text": "我先检查上游日志和健康状态。"},
             ],
         )
+
+
+class V50FeatureTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cs-unit-v50-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_sync_shared_config_preserves_user_sections_and_custom_notify(self):
+        from codex_switcher.shared_config import set_shared_active_profile, sync_shared_config
+        from codex_switcher.toml_edit import load_toml
+
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(
+            'model = "gpt-official"\n\n'
+            "[tui]\n"
+            "recap_2026_seen = true\n\n"
+            "[model_providers.custom]\n"
+            'base_url = "https://custom.local/v1"\n',
+            encoding="utf-8",
+        )
+        # Legacy profile using model_provider = "OpenAI" + requires_openai_auth = true
+        (self.tmp / "codex-5288.config.toml").write_text(
+            'model_provider = "OpenAI"\n'
+            'model = "gpt-6.2-sol"\n\n'
+            "[model_providers.OpenAI]\n"
+            'base_url = "https://api.5288.test/v1"\n'
+            "requires_openai_auth = true\n"
+            'experimental_bearer_token = "sk-5288-secret-123456"\n'
+            'http_headers = { "X-Tag" = "v5" }\n',
+            encoding="utf-8",
+        )
+        sync_shared_config(self.tmp)
+        text = cfg.read_text(encoding="utf-8")
+        self.assertIn("[tui]", text)
+        self.assertIn("[model_providers.custom]", text)
+        self.assertIn("[model_providers.codex-5288]", text)
+        self.assertIn("requires_openai_auth = false", text)
+        self.assertIn("__on-turn-complete", text)
+        parsed = load_toml(cfg)
+        self.assertEqual(parsed["model_providers"]["codex-5288"]["http_headers"], {"X-Tag": "v5"})
+
+        # Switching VS Code active profile and restoring official preserves official model
+        set_shared_active_profile(self.tmp, "codex-5288")
+        self.assertEqual(load_toml(cfg)["model_provider"], "codex-5288")
+        self.assertEqual(load_toml(cfg)["model"], "gpt-6.2-sol")
+
+        set_shared_active_profile(self.tmp, "official")
+        restored = load_toml(cfg)
+        self.assertNotIn("model_provider", restored)
+        self.assertEqual(restored["model"], "gpt-official")
+
+        # User custom notify must NOT be overwritten
+        cfg.write_text('notify = ["my-custom-notifier"]\n[tui]\nfoo = 1\n', encoding="utf-8")
+        sync_shared_config(self.tmp)
+        self.assertIn('notify = ["my-custom-notifier"]', cfg.read_text(encoding="utf-8"))
+        self.assertNotIn("__on-turn-complete", cfg.read_text(encoding="utf-8"))
+
+    def test_session_tagger_idempotent_tag_and_strip(self):
+        import sqlite3
+        from codex_switcher.session_tagger import handle_turn_complete, tag_sessions
+
+        create_profile("opencode", self.tmp)
+        db = self.tmp / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.executemany(
+                "INSERT INTO threads VALUES (?, ?, ?, ?)",
+                [
+                    ("sid-1", "opencode", "raw prompt", "评估改动"),
+                    ("sid-2", "openai", "官方提问", None),
+                    ("sid-3", "opencode", "raw", "opencode - 已有前缀"),
+                ],
+            )
+            conn.commit()
+        (self.tmp / "session_index.jsonl").write_text(
+            json.dumps({"id": "sid-1", "thread_name": "评估改动", "updated_at": "2026-12-28T00:00:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+
+        # notify callback tags single session sid-2
+        self.assertEqual(handle_turn_complete([json.dumps({"thread-id": "sid-2"})], codex_home=self.tmp), 0)
+        with sqlite3.connect(str(db)) as conn:
+            self.assertEqual(conn.execute("SELECT name FROM threads WHERE id = 'sid-2'").fetchone()[0], "official - 官方提问")
+
+        # Batch tag applies to sid-1, skips already-tagged sid-2 & sid-3 (idempotent)
+        tag_sessions(codex_home=self.tmp, apply=True, quiet=True)
+        with sqlite3.connect(str(db)) as conn:
+            rows = dict(conn.execute("SELECT id, name FROM threads").fetchall())
+        self.assertEqual(rows["sid-1"], "opencode - 评估改动")
+        self.assertEqual(rows["sid-2"], "official - 官方提问")
+        self.assertEqual(rows["sid-3"], "opencode - 已有前缀")
+        idx_text = (self.tmp / "session_index.jsonl").read_text(encoding="utf-8")
+        self.assertIn("opencode - 评估改动", idx_text)
+        self.assertIn("official - 官方提问", idx_text)
+
+        # Strip removes prefixes cleanly
+        tag_sessions(codex_home=self.tmp, apply=True, strip=True, quiet=True)
+        with sqlite3.connect(str(db)) as conn:
+            rows2 = dict(conn.execute("SELECT id, name FROM threads").fetchall())
+        self.assertEqual(rows2["sid-1"], "评估改动")
+        self.assertEqual(rows2["sid-2"], "官方提问")
+        self.assertEqual(rows2["sid-3"], "已有前缀")
+
+    def test_merge_sessions_from_isolated_profiles(self):
+        import sqlite3
+        from codex_switcher.sessions import merge_sessions, plan_merge_sessions
+
+        create_profile("opencode", self.tmp)
+        sid_dup = "01a2d001-1111-2222-3333-444455556666"
+        sid_new = "01a2d002-1111-2222-3333-444455556666"
+
+        def write_s(base, sid, prov, msg):
+            d = base / "sessions" / "2026" / "12" / "28"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"rollout-2026-12-28-{sid}.jsonl"
+            f.write_text(
+                json.dumps({"type": "session_meta", "payload": {"id": sid, "model_provider": prov, "timestamp": "2026-12-28T01:00:00Z"}})
+                + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": msg}})
+                + "\n",
+                encoding="utf-8",
+            )
+            return f
+
+        # Primary has smaller copy of sid_dup; isolated opencode has fuller copy + unique sid_new
+        primary_dup = write_s(self.tmp, sid_dup, "openai", "short")
+        iso_dup = write_s(self.tmp / "profiles" / "opencode", sid_dup, "OpenAI", "much longer conversation " + "x" * 200)
+        iso_new = write_s(self.tmp / "profiles" / "opencode", sid_new, "opencode", "isolated only")
+
+        db = self.tmp / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.execute("INSERT INTO threads VALUES (?, ?, ?, ?)", (sid_dup, "openai", "short", "旧标题"))
+            conn.commit()
+
+        import io
+        from contextlib import redirect_stdout
+
+        plan = plan_merge_sessions(self.tmp)
+        self.assertEqual(len(plan["merge"]), 2)
+        with redirect_stdout(io.StringIO()):
+            merge_sessions(apply=True, as_json=True, codex_home=self.tmp)
+        self.assertFalse(iso_dup.exists())
+        self.assertFalse(iso_new.exists())
+        self.assertIn("much longer conversation", primary_dup.read_text(encoding="utf-8"))
+        self.assertIn('"model_provider": "opencode"', primary_dup.read_text(encoding="utf-8"))
+        merged_new = self.tmp / "sessions" / "2026" / "12" / "28" / iso_new.name
+        self.assertTrue(merged_new.is_file())
+        with sqlite3.connect(str(db)) as conn:
+            row = conn.execute("SELECT model_provider, name FROM threads WHERE id = ?", (sid_dup,)).fetchone()
+        self.assertEqual(row, ("opencode", "opencode - 旧标题"))
 
 
 if __name__ == "__main__":

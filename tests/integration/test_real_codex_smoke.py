@@ -198,7 +198,7 @@ class RealCodexSmokeTests(unittest.TestCase):
         )
 
         proc = subprocess.run(
-            _default_cli_command() + ["relay5288", "exec", "--skip-git-repo-check", "hi"],
+            _default_cli_command() + ["relay5288", "--isolated", "exec", "--skip-git-repo-check", "hi"],
             env=env,
             capture_output=True,
             text=True,
@@ -307,9 +307,9 @@ class RealCodexSmokeTests(unittest.TestCase):
             row = conn.execute("SELECT model_provider FROM threads WHERE id = ?", (sid,)).fetchone()
         self.assertEqual(row[0], "OpenAI")
 
-        # Resume via real codex exec resume against local mock server
+        # Resume via real codex exec resume against local mock server (isolated profile home)
         res = subprocess.run(
-            _default_cli_command() + ["relay5288", "exec", "resume", "--skip-git-repo-check", sid, "continue"],
+            _default_cli_command() + ["relay5288", "--isolated", "exec", "resume", "--skip-git-repo-check", sid, "continue"],
             env=env,
             capture_output=True,
             text=True,
@@ -324,6 +324,71 @@ class RealCodexSmokeTests(unittest.TestCase):
             ),
             f"unexpected requests: {_MockResponsesHandler.recorded_requests}",
         )
+
+    def test_v50_default_shared_mode_coexists_with_official_auth_and_auto_tags(self):
+        import sqlite3
+
+        primary_auth = self.codex_home / "auth.json"
+        primary_auth.write_text('{"auth_mode": "chatgpt"}\n', encoding="utf-8")
+
+        # Legacy profile using model_provider = "OpenAI" + requires_openai_auth = true
+        p_file = self.codex_home / "relay5288.config.toml"
+        p_file.write_text(
+            'model_provider = "OpenAI"\n'
+            'model = "gpt-5.2"\n\n'
+            "[model_providers.OpenAI]\n"
+            'name = "OpenAI"\n'
+            f'base_url = "{self.base_url}"\n'
+            'wire_api = "responses"\n'
+            "requires_openai_auth = true\n"
+            'experimental_bearer_token = "sk-relay-secret-123456"\n',
+            encoding="utf-8",
+        )
+
+        cli_cmd = _default_cli_command()
+        env = os.environ.copy()
+        for k in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+            env.pop(k, None)
+        env.update(
+            {
+                "HOME": str(self.fake_home),
+                "USERPROFILE": str(self.fake_home),
+                "CODEX_SWITCHER_CODEX_HOME": str(self.codex_home),
+                "CODEX_SWITCHER_CODEX_BIN": self.codex_bin,
+                "CODEX_SWITCHER_NOTIFY_BIN": cli_cmd[0],
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
+            }
+        )
+
+        # Default v5.0 shared mode (NO --isolated): must hit local mock with Bearer key AND auto-tag session name
+        proc = subprocess.run(
+            cli_cmd + ["relay5288", "exec", "--skip-git-repo-check", "hello shared v5"],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+        self.assertTrue(primary_auth.is_file())
+        self.assertTrue(
+            any(
+                req["path"].endswith("/responses") and req["auth"] == "Bearer sk-relay-secret-123456"
+                for req in _MockResponsesHandler.recorded_requests
+            ),
+            f"unexpected requests: {_MockResponsesHandler.recorded_requests}",
+        )
+        db = self.codex_home / "state_5.sqlite"
+        self.assertTrue(db.is_file())
+        with sqlite3.connect(str(db)) as conn:
+            rows = conn.execute("SELECT id, model_provider, name FROM threads").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][1], "relay5288")
+        self.assertEqual(rows[0][2], "relay5288 - hello shared v5")
+        idx = self.codex_home / "session_index.jsonl"
+        self.assertTrue(idx.is_file())
+        self.assertIn("relay5288 - hello shared v5", idx.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
