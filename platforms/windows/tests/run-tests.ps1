@@ -38,9 +38,9 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $codexHome 'skills\codex-switcher\SKILL.md') -PathType Leaf)) { throw 'missing installed skill in codex home' }
     if (-not (Test-Path -LiteralPath (Join-Path $codexHome 'skills\codex-switcher\scripts\csw_call.py') -PathType Leaf)) { throw 'missing installed skill script in codex home' }
     $verOut = & $cmdPath --version
-    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '5\.0\.2') { throw "unexpected version output: $verOut" }
+    if ($LASTEXITCODE -ne 0 -or ($verOut -join '') -notmatch '5\.1\.0') { throw "unexpected version output: $verOut" }
     $cswVer = & $cswPath --version
-    if ($LASTEXITCODE -ne 0 -or ($cswVer -join '') -notmatch '5\.0\.2') { throw "unexpected csw version output: $cswVer" }
+    if ($LASTEXITCODE -ne 0 -or ($cswVer -join '') -notmatch '5\.1\.0') { throw "unexpected csw version output: $cswVer" }
 
     $pyExe = if (Get-Command py -ErrorAction SilentlyContinue) { 'py' } else { 'python' }
     $pyArgs = if ($pyExe -eq 'py') { @('-3') } else { @() }

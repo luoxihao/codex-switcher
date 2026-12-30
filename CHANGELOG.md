@@ -1,5 +1,19 @@
 # Changelog
 
+## v5.1.0 — 2026-12-30
+
+### Added / 新增
+- **Agent 角色、工作流与隔离 Git 任务调度**：新增 `csw agent`、`csw workflow`、`csw task` 命令（[agent-workflows.md](docs/agent-workflows.md)），支持多角色编排、隔离 detached `git worktree`、`--ephemeral` 执行、测试-修复-审核自动闭环、预算与费用统计、后台并发队列、候选 `diff`/`apply` 人工确认与脱敏日志。
+- **内置配套 Agent Skill 与安装管理**：内置 `codex-switcher` Skill 及 `csw skill <install|uninstall|path|show>` 命令（支持 `--target codex|claude|agents|all` 与 `--dir`），随 `install.sh` / `install.ps1` / `.deb` 自动安装（可用 `CODEX_SWITCHER_NO_SKILL=1` 跳过）。
+- **合并 Provider 探测与自定义 Prompt 调用脚本**：将 `csw test` 双协议连通性探测（`/responses` 与 `/chat/completions` 回退）及零依赖脚本 `scripts/csw_call.py`（支持自定义 prompt、`--all` 多供应商对比、SSE 流式解析与 API Key 脱敏）统一并入内置 `codex-switcher` Skill，端到端 Codex 调用默认强制隔离不污染共享会话。
+- **Debian/Ubuntu `.deb` 打包**：新增 `scripts/build-deb.sh` 并接入 GitHub Release 产物（`.tar.gz` / `.zip` / `.whl` / `.deb` / `SHA256SUMS.txt`）。
+
+### Changed / 改进
+- **完善内置 Skill 对话式配置引导**：明确主 Agent 与 `csw` 后台子 Agent 角色边界，强制先探测模型目录与支持的思考强度、清晰说明各工作流用途与触发方式，并等待用户确认后再落盘配置。
+- **补齐测试覆盖**：新增 `tests/unit/test_tasks.py` 并在 Unix/Windows 安装卸载测试中校验 `SKILL.md` 与 `scripts/csw_call.py`。
+
+---
+
 ## v5.0.2 — 2026-12-28
 
 ### Fixed / 修复
