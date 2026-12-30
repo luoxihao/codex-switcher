@@ -8,18 +8,26 @@ from .errors import SwitcherError, write_text_atomic
 from .paths import get_codex_home
 
 SKILL_NAME = "codex-switcher"
+SKILL_FILES = (
+    ("SKILL.md", 0o644),
+    ("scripts/csw_call.py", 0o755),
+)
+
+
+def bundled_skill_dir() -> Path:
+    candidates = [
+        Path(__file__).resolve().parent / "skills" / SKILL_NAME,
+        Path("/usr/share/codex-switcher/skills") / SKILL_NAME,
+        Path("/usr/local/share/codex-switcher/skills") / SKILL_NAME,
+    ]
+    for path in candidates:
+        if (path / "SKILL.md").is_file():
+            return path
+    raise SwitcherError("未找到内置 Skill 文件，请重新安装 codex-switcher。")
 
 
 def bundled_skill_path() -> Path:
-    candidates = [
-        Path(__file__).resolve().parent / "skills" / SKILL_NAME / "SKILL.md",
-        Path("/usr/share/codex-switcher/skills") / SKILL_NAME / "SKILL.md",
-        Path("/usr/local/share/codex-switcher/skills") / SKILL_NAME / "SKILL.md",
-    ]
-    for path in candidates:
-        if path.is_file():
-            return path
-    raise SwitcherError("未找到内置 Skill 文件，请重新安装 codex-switcher。")
+    return bundled_skill_dir() / "SKILL.md"
 
 
 def target_dirs(
@@ -57,13 +65,17 @@ def install_skill(
     custom_dir: Optional[str] = None,
     codex_home: Optional[Path] = None,
 ) -> List[Path]:
-    src = bundled_skill_path()
-    content = src.read_text(encoding="utf-8")
+    src_dir = bundled_skill_dir()
     installed: List[Path] = []
     for dest_dir in target_dirs(target=target, custom_dir=custom_dir, codex_home=codex_home):
-        dest_file = dest_dir / "SKILL.md"
-        write_text_atomic(dest_file, content, mode=0o644)
-        installed.append(dest_file)
+        for rel_path, mode in SKILL_FILES:
+            src_file = src_dir / rel_path
+            if not src_file.is_file():
+                continue
+            dest_file = dest_dir / rel_path
+            write_text_atomic(dest_file, src_file.read_text(encoding="utf-8"), mode=mode)
+            if rel_path == "SKILL.md":
+                installed.append(dest_file)
     return installed
 
 
@@ -74,14 +86,21 @@ def uninstall_skill(
 ) -> List[Path]:
     removed: List[Path] = []
     for dest_dir in target_dirs(target=target, custom_dir=custom_dir, codex_home=codex_home):
-        dest_file = dest_dir / "SKILL.md"
-        if dest_file.is_file() or dest_file.is_symlink():
-            dest_file.unlink()
-            removed.append(dest_file)
-            try:
-                dest_dir.rmdir()
-            except OSError:
-                pass
+        for rel_path, _ in SKILL_FILES:
+            dest_file = dest_dir / rel_path
+            if dest_file.is_file() or dest_file.is_symlink():
+                dest_file.unlink()
+                if rel_path == "SKILL.md":
+                    removed.append(dest_file)
+        scripts_dir = dest_dir / "scripts"
+        try:
+            scripts_dir.rmdir()
+        except OSError:
+            pass
+        try:
+            dest_dir.rmdir()
+        except OSError:
+            pass
     return removed
 
 

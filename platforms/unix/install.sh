@@ -31,9 +31,14 @@ for py_file in "$src_pkg"/*.py; do
   install -m 0644 "$py_file" "$lib_dir/codex_switcher/$(basename "$py_file")"
 done
 skill_src="$src_pkg/skills/codex-switcher/SKILL.md"
+skill_call_src="$src_pkg/skills/codex-switcher/scripts/csw_call.py"
 if [ -f "$skill_src" ]; then
   mkdir -p "$lib_dir/codex_switcher/skills/codex-switcher"
   install -m 0644 "$skill_src" "$lib_dir/codex_switcher/skills/codex-switcher/SKILL.md"
+  if [ -f "$skill_call_src" ]; then
+    mkdir -p "$lib_dir/codex_switcher/skills/codex-switcher/scripts"
+    install -m 0755 "$skill_call_src" "$lib_dir/codex_switcher/skills/codex-switcher/scripts/csw_call.py"
+  fi
 fi
 echo "已安装核心模块：$lib_dir/codex_switcher"
 
@@ -67,6 +72,10 @@ fi
 if [ "${CODEX_SWITCHER_NO_SKILL:-0}" != "1" ] && [ -f "$skill_src" ]; then
   mkdir -p "$codex_home_dir/skills/codex-switcher"
   install -m 0644 "$skill_src" "$codex_home_dir/skills/codex-switcher/SKILL.md"
+  if [ -f "$skill_call_src" ]; then
+    mkdir -p "$codex_home_dir/skills/codex-switcher/scripts"
+    install -m 0755 "$skill_call_src" "$codex_home_dir/skills/codex-switcher/scripts/csw_call.py"
+  fi
   echo "已安装配套 Skill：$codex_home_dir/skills/codex-switcher/SKILL.md"
 fi
 

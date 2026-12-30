@@ -24,8 +24,8 @@ pkg_root="$stage/${pkg_name}_${version}_all"
 mkdir -p \
   "$pkg_root/DEBIAN" \
   "$pkg_root/usr/bin" \
-  "$pkg_root/usr/share/codex-switcher/lib/codex_switcher/skills/codex-switcher" \
-  "$pkg_root/usr/share/codex-switcher/skills/codex-switcher" \
+  "$pkg_root/usr/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/scripts" \
+  "$pkg_root/usr/share/codex-switcher/skills/codex-switcher/scripts" \
   "$pkg_root/usr/share/codex-switcher/assets" \
   "$pkg_root/usr/share/bash-completion/completions" \
   "$pkg_root/usr/share/zsh/vendor-completions" \
@@ -40,9 +40,15 @@ done
 install -m 0644 \
   "$repo_root/src/codex_switcher/skills/codex-switcher/SKILL.md" \
   "$pkg_root/usr/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/SKILL.md"
+install -m 0755 \
+  "$repo_root/src/codex_switcher/skills/codex-switcher/scripts/csw_call.py" \
+  "$pkg_root/usr/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/scripts/csw_call.py"
 install -m 0644 \
   "$repo_root/src/codex_switcher/skills/codex-switcher/SKILL.md" \
   "$pkg_root/usr/share/codex-switcher/skills/codex-switcher/SKILL.md"
+install -m 0755 \
+  "$repo_root/src/codex_switcher/skills/codex-switcher/scripts/csw_call.py" \
+  "$pkg_root/usr/share/codex-switcher/skills/codex-switcher/scripts/csw_call.py"
 
 # Launcher + alias
 install -m 0755 "$repo_root/platforms/unix/bin/codex-switcher" "$pkg_root/usr/bin/codex-switcher"
@@ -87,12 +93,13 @@ set -eu
 
 if [ "${1:-}" = "configure" ] && [ "${CODEX_SWITCHER_NO_SKILL:-0}" != "1" ]; then
   skill_src="/usr/share/codex-switcher/skills/codex-switcher/SKILL.md"
+  skill_call_src="/usr/share/codex-switcher/skills/codex-switcher/scripts/csw_call.py"
   if [ -f "$skill_src" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
     user_home=$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)
     user_group=$(id -gn "$SUDO_USER" 2>/dev/null || true)
     if [ -n "$user_home" ] && [ -d "$user_home" ]; then
       skill_dir="$user_home/.codex/skills/codex-switcher"
-      for d in "$user_home/.codex" "$user_home/.codex/skills" "$skill_dir"; do
+      for d in "$user_home/.codex" "$user_home/.codex/skills" "$skill_dir" "$skill_dir/scripts"; do
         if [ ! -d "$d" ]; then
           mkdir -p "$d"
           if [ -n "$user_group" ]; then
@@ -101,8 +108,12 @@ if [ "${1:-}" = "configure" ] && [ "${CODEX_SWITCHER_NO_SKILL:-0}" != "1" ]; the
         fi
       done
       install -m 0644 "$skill_src" "$skill_dir/SKILL.md"
+      if [ -f "$skill_call_src" ]; then
+        install -m 0755 "$skill_call_src" "$skill_dir/scripts/csw_call.py"
+      fi
       if [ -n "$user_group" ]; then
         chown "$SUDO_USER:$user_group" "$skill_dir/SKILL.md" 2>/dev/null || true
+        [ -f "$skill_dir/scripts/csw_call.py" ] && chown "$SUDO_USER:$user_group" "$skill_dir/scripts/csw_call.py" 2>/dev/null || true
       fi
       echo "已为 $SUDO_USER 安装 codex-switcher Skill：$skill_dir/SKILL.md"
     fi

@@ -63,10 +63,16 @@ Get-ChildItem -LiteralPath $srcPkg -Filter '*.py' -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $destPkg $_.Name) -Force
 }
 $skillSrc = Join-Path $srcPkg 'skills\codex-switcher\SKILL.md'
+$skillCallSrc = Join-Path $srcPkg 'skills\codex-switcher\scripts\csw_call.py'
 if (Test-Path -LiteralPath $skillSrc -PathType Leaf) {
     $destPkgSkillDir = Join-Path $destPkg 'skills\codex-switcher'
     New-Item -ItemType Directory -Force -Path $destPkgSkillDir | Out-Null
     Copy-Item -LiteralPath $skillSrc -Destination (Join-Path $destPkgSkillDir 'SKILL.md') -Force
+    if (Test-Path -LiteralPath $skillCallSrc -PathType Leaf) {
+        $destPkgSkillScriptsDir = Join-Path $destPkgSkillDir 'scripts'
+        New-Item -ItemType Directory -Force -Path $destPkgSkillScriptsDir | Out-Null
+        Copy-Item -LiteralPath $skillCallSrc -Destination (Join-Path $destPkgSkillScriptsDir 'csw_call.py') -Force
+    }
 }
 Write-Output "已安装核心模块：$destPkg"
 
@@ -113,6 +119,11 @@ if ($env:CODEX_SWITCHER_NO_SKILL -ne '1' -and (Test-Path -LiteralPath $skillSrc 
     New-Item -ItemType Directory -Force -Path $targetSkillDir | Out-Null
     $targetSkill = Join-Path $targetSkillDir 'SKILL.md'
     Copy-Item -LiteralPath $skillSrc -Destination $targetSkill -Force
+    if (Test-Path -LiteralPath $skillCallSrc -PathType Leaf) {
+        $targetSkillScriptsDir = Join-Path $targetSkillDir 'scripts'
+        New-Item -ItemType Directory -Force -Path $targetSkillScriptsDir | Out-Null
+        Copy-Item -LiteralPath $skillCallSrc -Destination (Join-Path $targetSkillScriptsDir 'csw_call.py') -Force
+    }
     Write-Output "已安装配套 Skill：$targetSkill"
 }
 

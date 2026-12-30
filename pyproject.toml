@@ -22,7 +22,10 @@ Repository = "https://github.com/luoxihao/codex-switcher"
 where = ["src"]
 
 [tool.setuptools.package-data]
-codex_switcher = ["skills/codex-switcher/SKILL.md"]
+codex_switcher = [
+    "skills/codex-switcher/SKILL.md",
+    "skills/codex-switcher/scripts/csw_call.py",
+]
 
 [tool.ruff]
 target-version = "py38"
