@@ -303,7 +303,7 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher import cc-switch --probe --apply""",
     "sessions": """用法 / Usage:
   codex-switcher sessions [--profile <name>] [--search <keyword>] [--json]
-  codex-switcher sessions <show|resume|organize|copy|move|rename|remove> ...
+  codex-switcher sessions <show|resume|tag|merge|organize|copy|move|rename|remove> ...
 
 说明 / Description:
   跨官方与全部独立 profile 目录查看、搜索、预览、恢复、归位、去重、迁移、重命名与删除会话。
@@ -332,7 +332,7 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   csw sessions resume --last
   csw help sessions show""",
     "sessions show": """用法 / Usage:
-  codex-switcher sessions show <id-or-prefix> [--profile <name>] [--limit <N>] [--json]
+  codex-switcher sessions show <id-or-prefix> [--profile <name>] [--shared|--isolated] [--limit <N>] [--json]
 
 说明 / Description:
   查看指定会话的元信息及前后对话预览（默认最多展示 6 条，跳过系统上下文包装），一眼看清之前聊了什么。
@@ -341,28 +341,30 @@ SUBCOMMAND_HELP: Dict[str, str] = {
 选项 / Options:
   --limit, -n <N>       最多展示的消息条数（默认 6）/ Max messages to preview (default: 6)
   --profile, -p <name>  同 ID 多副本时显式消歧 / Disambiguate duplicate session IDs
+  --shared / --isolated 指定共享目录或旧隔离目录副本 / Disambiguate shared vs isolated copy
   --json                输出机器可读 JSON / Output machine-readable JSON
 
 示例 / Examples:
   csw sessions show 01a2a080
   csw sessions show 01a2a156 -p opencode --limit 10""",
     "sessions resume": """用法 / Usage:
-  codex-switcher sessions resume <id-or-prefix> [--profile <name>] [Codex args...]
-  codex-switcher sessions resume --last [--profile <name>] [Codex args...]
+  codex-switcher sessions resume <id-or-prefix> [--profile <name>] [--shared|--isolated] [Codex args...]
+  codex-switcher sessions resume --last [--profile <name>] [--shared|--isolated] [Codex args...]
 
 说明 / Description:
   跨 official 与所有独立 profile 自动定位会话（支持 UUID 短前缀），并用对应 profile 调起 `codex resume`。
-  若同 ID 存在于多个 profile 或短前缀命中多条记录，会列出候选并提示加 `--profile <name>` 消歧。
+  若同 ID 存在于多个 profile 或短前缀命中多条记录，会列出候选并提示加 `--profile` / `--shared` / `--isolated` 消歧。
   Locates a session across all profiles (by full UUID, unique prefix, or --last) and runs `codex resume`.
 
 选项 / Options:
-  --last               恢复最近修改的一条会话 / Resume the most recently modified session
-  --profile, -p <name> 限定所属 profile 或消歧 / Scope to a profile or disambiguate duplicates
+  --last                恢复最近修改的一条会话 / Resume the most recently modified session
+  --profile, -p <name>  限定所属 profile 或消歧 / Scope to a profile or disambiguate duplicates
+  --shared / --isolated 指定共享目录或旧隔离目录副本 / Disambiguate shared vs isolated copy
 
 示例 / Examples:
-  codex-switcher sessions resume 01a2a080
-  codex-switcher sessions resume 01a2a156 --profile opencode
-  codex-switcher sessions resume --last""",
+  csw sessions resume 01a2a080
+  csw sessions resume 01a2a156 --profile opencode
+  csw sessions resume --last""",
     "sessions tag": """用法 / Usage:
   codex-switcher sessions tag [--apply] [--strip] [--json]
 
@@ -412,43 +414,43 @@ SUBCOMMAND_HELP: Dict[str, str] = {
   codex-switcher sessions organize
   codex-switcher sessions organize --apply""",
     "sessions copy": """用法 / Usage:
-  codex-switcher sessions copy <session-id> <target-profile|official>
+  codex-switcher sessions copy <id-or-prefix> <target-profile|official> [--profile <src>] [--shared|--isolated]
 
 说明 / Description:
   复制会话到另一个 profile（保留原会话），自动同步 .name 标题并更新 model_provider。
   Copies a session to another profile, preserving the original and updating model_provider.
 
 示例 / Examples:
-  codex-switcher sessions copy 019fabc1-2222-3333-4444-555566667777 loctek_gate""",
+  csw sessions copy 01a2a080 loctek_gate""",
     "sessions move": """用法 / Usage:
-  codex-switcher sessions move <session-id> <target-profile|official>
+  codex-switcher sessions move <id-or-prefix> <target-profile|official> [--profile <src>] [--shared|--isolated]
 
 说明 / Description:
   移动会话到另一个 profile，自动同步 .name 标题并更新 model_provider。
   Moves a session to another profile, preserving .name title and updating model_provider.
 
 示例 / Examples:
-  codex-switcher sessions move 019fabc1-2222-3333-4444-555566667777 official""",
+  csw sessions move 01a2a080 official""",
     "sessions rename": """用法 / Usage:
-  codex-switcher sessions rename <session-id> [new-title]
+  codex-switcher sessions rename <id-or-prefix> [new-title] [--profile <name>] [--shared|--isolated]
 
 说明 / Description:
-  写入 *.jsonl.name 设置自定义会话标题；不传标题则清除自定义名。
-  Sets a custom session title (*.jsonl.name); omit title to clear it.
+  写入 *.jsonl.name 并同步更新 Codex 侧边栏（state_5.sqlite 与 session_index.jsonl）；不传标题则清除自定义名。
+  Updates *.jsonl.name, state_5.sqlite, and session_index.jsonl; omit title to clear it.
 
 示例 / Examples:
-  codex-switcher sessions rename 019fabc1-2222-3333-4444-555566667777 网关排查
-  codex-switcher sessions rename 019fabc1-2222-3333-4444-555566667777""",
+  csw sessions rename 01a2a080 网关排查
+  csw sessions rename 01a2a080""",
     "sessions remove": """用法 / Usage:
-  codex-switcher sessions remove <session-id>
+  codex-switcher sessions remove <id-or-prefix> [--profile <name>] [--shared|--isolated]
   别名 / Alias: rm
 
 说明 / Description:
-  交互确认后删除指定会话文件及其 .name 标题文件（自动跨所有 profile 定位）。
-  Deletes a session file and its .name sidecar after confirmation.
+  交互确认后删除指定会话文件、.name 旁注文件及 Codex 索引记录（state_5.sqlite 与 session_index.jsonl）。
+  Deletes a session file, .name sidecar, and Codex sqlite/index entries after confirmation.
 
 示例 / Examples:
-  codex-switcher sessions rm 019fabc1-2222-3333-4444-555566667777""",
+  csw sessions rm 01a2a080""",
     "stats": """用法 / Usage:
   codex-switcher stats [--json]
 

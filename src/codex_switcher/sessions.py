@@ -12,7 +12,7 @@ from .errors import SwitcherError, write_text_atomic
 from .homes import prepare_profile_home
 from .paths import get_codex_home, get_profile_config_path, safe_write_stdout
 from .profiles import is_official_alias, list_profiles, reject_reserved_name, validate_name
-from .session_tagger import _sync_session_index, compute_tagged_name, tag_sessions
+from .session_tagger import _sync_session_index, compute_tagged_name, remove_session_index_entry, tag_sessions
 from .sessions_store import (
     extract_session_messages,
     filter_sessions,
@@ -736,6 +736,30 @@ def resume_session(
     return launch_profile(prof, resume_args, home)
 
 
+def _delete_state_db_thread(state_db: Path, sid: str) -> None:
+    if not sid or not state_db.is_file():
+        return
+    try:
+        with sqlite3.connect(str(state_db), timeout=5) as conn:
+            conn.execute("DELETE FROM threads WHERE id = ?", (sid,))
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _update_state_db_name(state_db: Path, sid: str, new_name: Optional[str]) -> None:
+    if not sid or not state_db.is_file():
+        return
+    try:
+        with sqlite3.connect(str(state_db), timeout=5) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)").fetchall()}
+            if "id" in cols and "name" in cols:
+                conn.execute("UPDATE threads SET name = ? WHERE id = ?", (new_name, sid))
+                conn.commit()
+    except Exception:
+        pass
+
+
 def remove_session(
     sid: str,
     codex_home: Optional[Path] = None,
@@ -754,6 +778,7 @@ def remove_session(
     prof = str(row["profile"])
     full_sid = str(row["sid"])
     target = Path(row["path"])
+    root_dir = Path(row["root"]).parent
     topic = format_topic(read_topic(target)) or "（无主题）"
     try:
         answer = input(f"会话 {full_sid}（Profile：{prof}）\n主题：{topic}\n确定删除该会话文件？[y/N] ").strip()
@@ -766,6 +791,11 @@ def remove_session(
     name_file = target.with_name(target.name + ".name")
     if name_file.exists():
         name_file.unlink()
+    _delete_state_db_thread(root_dir / "state_5.sqlite", full_sid)
+    try:
+        remove_session_index_entry(root_dir, full_sid)
+    except OSError:
+        pass
     print(f"已删除会话：{full_sid}")
 
 
@@ -785,18 +815,43 @@ def rename_session(
         profile_filter=_normalize_profile_filter(profile_filter),
         storage_filter=storage_filter,
     )
+    prof = str(row["profile"])
     full_sid = str(row["sid"])
     target = Path(row["path"])
+    root_dir = Path(row["root"]).parent
     name_file = target.with_name(target.name + ".name")
+    known_prefixes = sorted(set(["official", prof] + list_profiles(home)), key=len, reverse=True)
     if topic:
         clean = " ".join(topic.replace("\t", " ").replace("\r", " ").replace("\n", " ").split())
         if not clean:
             raise SwitcherError("主题不能为空。")
         write_text_atomic(name_file, clean + "\n", mode=0o600)
-        print(f"已将会话 {full_sid} 重命名为：{clean}")
+        display_name, _ = compute_tagged_name(clean, prof, known_prefixes, strip=False)
+        final_display = display_name or clean
+        _update_state_db_name(root_dir / "state_5.sqlite", full_sid, final_display)
+        try:
+            _sync_session_index(root_dir, {full_sid: final_display})
+        except OSError:
+            pass
+        print(f"已将会话 {full_sid} 重命名为：{clean}（Codex 侧边栏：{final_display}）")
     else:
         if name_file.exists():
             name_file.unlink()
+        fallback_topic = format_topic(read_topic(target))
+        if fallback_topic:
+            display_name, _ = compute_tagged_name(fallback_topic, prof, known_prefixes, strip=False)
+            final_display = display_name or fallback_topic
+            _update_state_db_name(root_dir / "state_5.sqlite", full_sid, final_display)
+            try:
+                _sync_session_index(root_dir, {full_sid: final_display})
+            except OSError:
+                pass
+        else:
+            _update_state_db_name(root_dir / "state_5.sqlite", full_sid, None)
+            try:
+                remove_session_index_entry(root_dir, full_sid)
+            except OSError:
+                pass
         print(f"已清除会话 {full_sid} 的自定义名称。")
 
 

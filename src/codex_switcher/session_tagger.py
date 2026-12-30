@@ -111,6 +111,32 @@ def _sync_session_index(codex_home: Path, updates: Dict[str, str]) -> int:
     return changed
 
 
+def remove_session_index_entry(codex_home: Path, sid: str) -> bool:
+    """Remove any entries matching `sid` from `session_index.jsonl`."""
+    index_path = codex_home / "session_index.jsonl"
+    if not sid or not index_path.is_file():
+        return False
+    raw_lines = index_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines_out: List[str] = []
+    removed = False
+    for line in raw_lines:
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            lines_out.append(line)
+            continue
+        if isinstance(rec, dict) and str(rec.get("id") or "") == sid:
+            removed = True
+            continue
+        lines_out.append(line)
+    if removed:
+        content = ("\n".join(lines_out) + "\n") if lines_out else ""
+        write_text_atomic(index_path, content, mode=0o600)
+    return removed
+
+
 def _db_targets(codex_home: Path) -> List[Path]:
     dbs: List[Path] = []
     main_db = codex_home / "state_5.sqlite"

@@ -1095,6 +1095,15 @@ class CliContractTests(unittest.TestCase):
         self.assertNotIn('model_catalog_json = "opencode-models.json"', cfg_after)
         self.assertIn('model = "gpt-official-saved"', cfg_after)
 
+        # 7) Completion for `<profile> --isolated` & `sessions show --shared`
+        for cargs, expected in [
+            (("opencode", "--i"), "--isolated"),
+            (("sessions", "show", "--s"), "--shared"),
+        ]:
+            rc = self.run_cli("__complete", *cargs)
+            self.assertEqual(rc.returncode, 0)
+            self.assertIn(expected, rc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

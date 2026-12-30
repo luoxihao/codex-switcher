@@ -25,8 +25,8 @@ test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/skills/codex-
 test -f "$codex_home/skills/codex-switcher/SKILL.md"
 test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
-HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '5.0.1'
-HOME="$test_home" "$bin_dir/csw" --version | grep -q '5.0.1'
+HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '5.0.2'
+HOME="$test_home" "$bin_dir/csw" --version | grep -q '5.0.2'
 
 if [ "$(uname -s)" = "Darwin" ]; then
   bash_rc="$test_home/.bash_profile"

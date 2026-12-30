@@ -141,15 +141,15 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
             return ["show", "resume", "tag", "merge", "remove", "rm", "rename", "copy", "move", "organize", "--profile", "--search", "--json"]
         if len(words) == 3:
             if words[1] == "show":
-                return ["--profile", "--limit", "--json"] + session_completions(home)
+                return ["--profile", "--shared", "--isolated", "--limit", "--json"] + session_completions(home)
             if words[1] == "resume":
-                return ["--last", "--profile"] + session_completions(home)
+                return ["--last", "--profile", "--shared", "--isolated"] + session_completions(home)
             if words[1] == "tag":
                 return ["--apply", "--strip", "--json"]
             if words[1] in ("merge", "organize"):
                 return ["--apply", "--json"]
             if words[1] in ("remove", "rm", "rename", "copy", "move"):
-                return ["--profile"] + session_completions(home)
+                return ["--profile", "--shared", "--isolated"] + session_completions(home)
             if words[1] in ("--profile", "-p"):
                 return ["official"] + list_profiles(home)
         if len(words) == 4:
@@ -164,6 +164,8 @@ def completion_candidates(words: List[str], codex_home: Optional[Path] = None) -
         return []
     if first == "completion":
         return ["bash", "zsh", "fish", "powershell"] if len(words) == 2 else []
+    if len(words) == 2 and first in list_profiles(home):
+        return ["--isolated", "--shared"]
     return []
 
 

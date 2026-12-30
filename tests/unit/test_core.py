@@ -975,6 +975,129 @@ class V50FeatureTests(unittest.TestCase):
         self.assertEqual(parsed_after["model"], "gpt-official")
         self.assertEqual(parsed_after["review_model"], "gpt-review-custom")
 
+    def test_v502_round2_audit_fixes(self):
+        import io
+        import sqlite3
+        from contextlib import redirect_stdout
+        from codex_switcher.cc_switch_import import run_import_cc_switch
+        from codex_switcher.daemon import _windows_tasklist_has_pid
+        from codex_switcher.sessions import remove_session, rename_session
+        from codex_switcher.toml_edit import _parse_toml_fallback, quote_toml_string
+
+        # 1) TOML escape roundtrip for trailing backslashes & newlines + fallback inline array parsing
+        raw_val = 'C:\\Users\\demo\\\t"quoted"\nline2'
+        quoted = quote_toml_string(raw_val)
+        parsed = _parse_toml_fallback(
+            f'win_path = {quoted}\nnotify = ["codex-switcher", "__on-turn-complete"]\n'
+        )
+        self.assertEqual(parsed["win_path"], raw_val)
+        self.assertEqual(parsed["notify"], ["codex-switcher", "__on-turn-complete"])
+
+        # 2) Windows tasklist CSV exact PID matching (must not substring-match 123 inside 1234)
+        csv_out = '"codex.exe","1234","Console","1","12,345 K"\r\n'
+        self.assertTrue(_windows_tasklist_has_pid(csv_out, 1234))
+        self.assertFalse(_windows_tasklist_has_pid(csv_out, 123))
+        self.assertFalse(_windows_tasklist_has_pid("INFO: No tasks are running.\r\n", 123))
+
+        # 3) sessions rename updates state_5.sqlite + session_index.jsonl; rm cleans both
+        create_profile("opencode", self.tmp)
+        sid = "01a2aa01-1111-2222-3333-444455556666"
+        sdir = self.tmp / "sessions" / "2026" / "12" / "28"
+        sdir.mkdir(parents=True)
+        sf = sdir / f"rollout-2026-12-28-{sid}.jsonl"
+        sf.write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": sid, "model_provider": "opencode", "timestamp": "2026-12-28T01:00:00Z"}})
+            + "\n"
+            + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "初始问题"}})
+            + "\n",
+            encoding="utf-8",
+        )
+        db = self.tmp / "state_5.sqlite"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, title TEXT, name TEXT)")
+            conn.execute("INSERT INTO threads VALUES (?, ?, ?, ?)", (sid, "opencode", "初始问题", "opencode - 旧名称"))
+            conn.commit()
+        (self.tmp / "session_index.jsonl").write_text(
+            json.dumps({"id": sid, "thread_name": "opencode - 旧名称", "updated_at": "2026-12-28T01:00:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+
+        with redirect_stdout(io.StringIO()):
+            rename_session(sid[:8], "新侧边栏标题", codex_home=self.tmp)
+        with sqlite3.connect(str(db)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT name FROM threads WHERE id = ?", (sid,)).fetchone()[0],
+                "opencode - 新侧边栏标题",
+            )
+        self.assertIn("opencode - 新侧边栏标题", (self.tmp / "session_index.jsonl").read_text(encoding="utf-8"))
+
+        # Clear custom rename restores initial topic with prefix
+        with redirect_stdout(io.StringIO()):
+            rename_session(sid[:8], "", codex_home=self.tmp)
+        with sqlite3.connect(str(db)) as conn:
+            self.assertEqual(
+                conn.execute("SELECT name FROM threads WHERE id = ?", (sid,)).fetchone()[0],
+                "opencode - 初始问题",
+            )
+
+        # remove_session removes file, sqlite thread row, and session_index entry
+        from unittest import mock
+
+        with mock.patch("builtins.input", return_value="y"), redirect_stdout(io.StringIO()):
+            remove_session(sid[:8], codex_home=self.tmp)
+        self.assertFalse(sf.exists())
+        with sqlite3.connect(str(db)) as conn:
+            self.assertIsNone(conn.execute("SELECT name FROM threads WHERE id = ?", (sid,)).fetchone())
+        self.assertNotIn(sid, (self.tmp / "session_index.jsonl").read_text(encoding="utf-8"))
+
+        # 4) cc_switch_import disambiguates same-batch slug collisions without overwriting
+        cc_db = self.tmp / "cc-dup.db"
+        with sqlite3.connect(str(cc_db)) as conn:
+            conn.execute(
+                "CREATE TABLE providers (id TEXT, app_type TEXT, name TEXT, category TEXT, settings_config TEXT, sort_index INT, created_at INT)"
+            )
+            conn.executemany(
+                "INSERT INTO providers VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        "a1",
+                        "codex",
+                        "公司 AI 网关",
+                        "custom",
+                        json.dumps(
+                            {
+                                "auth": {"OPENAI_API_KEY": "sk-batch-key-1111111"},
+                                "config": 'model = "m1"\n[model_providers.p1]\nbase_url = "https://one.example/v1"\n',
+                            }
+                        ),
+                        0,
+                        1,
+                    ),
+                    (
+                        "a2",
+                        "codex",
+                        "备用 AI 网关",
+                        "custom",
+                        json.dumps(
+                            {
+                                "auth": {"OPENAI_API_KEY": "sk-batch-key-2222222"},
+                                "config": 'model = "m2"\n[model_providers.p2]\nbase_url = "https://two.example/v1"\n',
+                            }
+                        ),
+                        1,
+                        2,
+                    ),
+                ],
+            )
+            conn.commit()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run_import_cc_switch(["--db", str(cc_db), "--apply", "--json"], codex_home=self.tmp)
+        imp = json.loads(buf.getvalue())
+        self.assertEqual(imp["imported"], ["ai", "ai-2"])
+        self.assertTrue((self.tmp / "ai.config.toml").is_file())
+        self.assertTrue((self.tmp / "ai-2.config.toml").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
