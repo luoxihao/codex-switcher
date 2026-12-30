@@ -107,7 +107,7 @@ csw task run --workflow dev '任务目标及验收条件'
 
 ## 配套 Agent Skill 与安装
 
-`codex-switcher` 内置一份面向编码 Agent 的配套 Skill（`codex-switcher/SKILL.md`）：
+`codex-switcher` 内置一份面向编码 Agent 的配套 Skill（`codex-switcher/SKILL.md` 及 `scripts/csw_call.py` 自定义 prompt 探测脚本，统一覆盖工作流编排与 `csw test` / HTTP 双协议实测）：
 
 - 使用 `sh install.sh`、`install.ps1` 或 `.deb`（`sh scripts/build-deb.sh` 构建）安装时，会自动将 Skill 安装到 `~/.codex/skills/codex-switcher/SKILL.md`（设置 `CODEX_SWITCHER_NO_SKILL=1` 可跳过）。
 - 使用 `pip install` 安装 wheel，或希望同步安装到 Claude Code / 通用 Agents 目录时，可随时执行：

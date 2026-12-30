@@ -22,7 +22,9 @@ test -x "$bin_dir/codex-switcher"
 test -x "$bin_dir/csw"
 test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/__main__.py"
 test -f "$test_home/.local/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/SKILL.md"
+test -x "$test_home/.local/share/codex-switcher/lib/codex_switcher/skills/codex-switcher/scripts/csw_call.py"
 test -f "$codex_home/skills/codex-switcher/SKILL.md"
+test -x "$codex_home/skills/codex-switcher/scripts/csw_call.py"
 test -f "$codex_home/deepseek-models.json"
 HOME="$test_home" "$bin_dir/codex-switcher" --help >/dev/null
 HOME="$test_home" "$bin_dir/codex-switcher" --version | grep -q '5.0.2'
@@ -94,6 +96,7 @@ test ! -e "$bin_dir/csw" && test ! -L "$bin_dir/csw"
 test ! -e "$test_home/.local/share/codex-switcher/lib/codex_switcher"
 test ! -e "$codex_home/deepseek-models.json"
 test ! -e "$codex_home/skills/codex-switcher/SKILL.md"
+test ! -e "$codex_home/skills/codex-switcher/scripts/csw_call.py"
 test ! -e "$test_home/.local/share/codex-switcher/completions/codex-switcher.bash"
 test -f "$codex_home/keepme.config.toml"
 if [ "${SHELL##*/}" = "bash" ]; then

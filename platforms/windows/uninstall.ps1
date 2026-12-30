@@ -40,6 +40,7 @@ $targets = @(
     (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher.ps1'),
     (Join-Path $codexHome 'codex-switcher-package\bin\codex-switcher.cmd'),
     (Join-Path $codexHome 'codex-switcher-package\bin\csw.cmd'),
+    (Join-Path $codexHome 'skills\codex-switcher\scripts\csw_call.py'),
     (Join-Path $codexHome 'skills\codex-switcher\SKILL.md')
 )
 foreach ($target in $targets) {
@@ -48,6 +49,10 @@ foreach ($target in $targets) {
         $removed = 1
         Write-Output "已删除：$target"
     }
+}
+$skillScriptsDir = Join-Path $codexHome 'skills\codex-switcher\scripts'
+if ((Test-Path -LiteralPath $skillScriptsDir -PathType Container) -and -not (Get-ChildItem -LiteralPath $skillScriptsDir -Force)) {
+    Remove-Item -LiteralPath $skillScriptsDir -Force
 }
 $skillDir = Join-Path $codexHome 'skills\codex-switcher'
 if ((Test-Path -LiteralPath $skillDir -PathType Container) -and -not (Get-ChildItem -LiteralPath $skillDir -Force)) {

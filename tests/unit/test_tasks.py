@@ -295,11 +295,15 @@ print(json.dumps(dict(verdict=verdict,summary='fix')))""", read=["main.txt"]),
         self.assertIn("name: codex-switcher", shown)
         self.cli("skill", "install")
         installed = self.home / "skills" / "codex-switcher" / "SKILL.md"
+        installed_script = self.home / "skills" / "codex-switcher" / "scripts" / "csw_call.py"
         self.assertTrue(installed.is_file())
+        self.assertTrue(installed_script.is_file())
         self.assertIn("installed", self.cli("skill", "path"))
         custom = self.home / "custom-skills"
         self.cli("skill", "install", "--dir", str(custom))
         self.assertTrue((custom / "codex-switcher" / "SKILL.md").is_file())
+        self.assertTrue((custom / "codex-switcher" / "scripts" / "csw_call.py").is_file())
         self.cli("skill", "uninstall")
         self.assertFalse(installed.exists())
+        self.assertFalse(installed_script.exists())
         self.cli("task", "run", "--agent", "x", "--bind", "badformat", rc=1)

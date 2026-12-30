@@ -22,8 +22,9 @@ def _ensure_codex_switcher_importable() -> None:
     env_lib = os.environ.get("CODEX_SWITCHER_LIB_DIR", "").strip()
     if env_lib:
         candidates.append(Path(env_lib))
+    # Inside repo/lib: <root>/codex_switcher/skills/codex-switcher/scripts/csw_call.py -> parents[4] is <root>
     if len(here.parents) > 4:
-        candidates.append(here.parents[4] / "src")
+        candidates.append(here.parents[4])
     candidates.extend(
         [
             Path.cwd() / "src",

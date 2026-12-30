@@ -1,6 +1,6 @@
 ---
 name: codex-switcher
-description: Configure and run codex-switcher (csw) multi-provider profiles, agent roles, workflows, and isolated Git tasks with test-repair-review loops. Use when the user asks to configure csw agents or workflows, bind provider profiles or fallbacks, run background or foreground isolated coding/testing/auditing tasks, inspect task status/logs/reports/stats/diffs, or apply reviewed task patches.
+description: Configure and run codex-switcher (csw) multi-provider profiles, connectivity and custom prompt tests (csw test / csw_call.py), agent roles, workflows, and isolated Git tasks with test-repair-review loops. Use when the user asks to probe or compare providers/models, check /responses vs /chat/completions compatibility, configure csw agents or workflows, bind provider profiles or fallbacks, run isolated coding/testing/auditing tasks, inspect task status/logs/reports/stats/diffs, or apply reviewed task patches.
 ---
 
 # codex-switcher (`csw`) Agent & Workflow Skill
@@ -190,10 +190,64 @@ csw task apply <id>                         # Apply passed patch to clean main c
 csw task clean <id> --yes                   # Remove worktree while keeping report and logs
 ```
 
+## Provider Probing & Custom Prompt Tests
+
+Use these read-only / non-session commands to inspect, probe, or invoke configured providers directly without exposing API keys or creating Codex sessions:
+
+1. **Discover profiles safely (never print raw API keys)**:
+   ```sh
+   csw list --json
+   csw show <profile> --json
+   csw doctor <profile> --json
+   ```
+   If `key_ok` is `false` or `base_url` is missing, skip sending requests to that profile and report why.
+
+2. **Dual-protocol connectivity probe (`csw test`)**:
+   ```sh
+   csw test --json
+   csw test <profile> --json
+   csw test <profile> --all-models --json
+   ```
+   - `csw test` sends pure HTTP requests (`GET /models`, `POST /responses` with `"Reply OK only."`, falling back to `POST /chat/completions`) and never creates Codex sessions.
+   - Only pass `--fix` when the user **explicitly asks to modify the default model**.
+   - If `responses_ok: false` and `chat_ok: true`, report clearly that the model only supports `/chat/completions` and cannot be used directly with Codex `/responses`.
+
+3. **Custom prompt testing & multi-provider comparison ([csw_call.py](./scripts/csw_call.py))**:
+   Resolve the path relative to this skill directory (e.g. `~/.codex/skills/codex-switcher/scripts/csw_call.py` or `src/codex_switcher/skills/codex-switcher/scripts/csw_call.py`):
+   ```sh
+   # List configured profiles (JSON, masked)
+   python3 <skill-dir>/scripts/csw_call.py --list --json
+
+   # Call one profile (default --api auto: tries /responses, falls back to /chat/completions; handles SSE stream retry)
+   python3 <skill-dir>/scripts/csw_call.py <profile> \
+     --prompt 'Reply only JSON: {"status":"ok"}' \
+     --max-tokens 128 \
+     --json
+
+   # Override model, system instructions, protocol, timeout, or read prompt from file/stdin
+   python3 <skill-dir>/scripts/csw_call.py <profile> \
+     --model <model-name> \
+     --system "Strict test assistant." \
+     --prompt-file /path/to/prompt.txt \
+     --api responses \
+     --timeout 45 \
+     --json
+
+   echo "Explain idempotency in one sentence" | python3 <skill-dir>/scripts/csw_call.py --all --stdin --json
+   ```
+   - Pure HTTP (supports `experimental_bearer_token`, `env_key`, `http_headers`, SSE parsing, and redacts any echoed key as `***`); creates **no** Codex session and touches **no** Git worktree.
+   - Summarize results in a concise table: `profile`, `model`, `api_used` (note `responses -> chat/completions` fallback), `status`, `latency_ms`, and output summary or redacted error.
+
+4. **End-to-end Codex CLI tests (strictly isolated, never pollute shared sessions)**:
+   - Prefer `csw task run --profile <profile> --read 'src/*.py' '<goal>'` (uses `--ephemeral` + isolated per-profile `CODEX_HOME` + detached worktree + read-only guard).
+   - If you must invoke `csw <profile> exec` directly, **always** pass `--isolated` immediately after `<profile>` (or set `CODEX_SWITCHER_ISOLATED_HOME=1`) and `--ephemeral` when supported, unless the user explicitly asks to persist into their shared `~/.codex` session list.
+
 ## Interpreting Statuses & Troubleshooting
 - `passed`: All steps and reviews succeeded. Show `report` + `diff` to the user before `apply`.
 - `failed` / `changes` / `block`: Check `csw task report <id>` and `csw task logs <id>`. Same failure twice in a row stops the repair loop early.
 - `environment`: Local `shell` test failed due to missing dependency/tool (`MODULE_NOT_FOUND`, `ModuleNotFoundError`, `command not found`, disk full). Do not retry with model edits; fix the environment or dependency step first, then `resume`.
 - `blocked`: Policy/guard violation (unauthorized write, test overwrite, budget exceeded, dirty/tampered worktree, or modified Profile file). Read `error` in `csw task status <id>` and resolve the root cause.
 - `invalid_response`: Codex returned empty output or a review role failed to return valid `{"verdict":"pass"|"changes"|"block","summary":"..."}` JSON.
-- Note: `csw task` runs Codex with `--ephemeral` in isolated per-profile homes, so task runs do not appear in interactive Codex session sidebars; always inspect them via `csw task logs/report/diff`.
+- Session & cleanup behavior:
+  - `csw test` and `csw_call.py` never create or touch Codex sessions.
+  - `csw task` runs Codex with `--ephemeral` (so sessions are not persisted to interactive sidebars) and isolated per-profile `CODEX_HOME` for third-party profiles (`official` uses `~/.codex` with `--ephemeral`). Per-step scratch dirs are deleted automatically; task reports, redacted logs, and the detached `git worktree` remain under `~/.codex/csw-tasks/` until `csw task clean <id> --yes` removes the worktree. Always inspect tasks via `csw task logs/report/diff`.
